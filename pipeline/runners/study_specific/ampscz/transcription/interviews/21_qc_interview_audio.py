@@ -41,6 +41,9 @@ from pipeline.models.transcribeme.wav_conversion import WavConversion
 
 MODULE_NAME = "pipeline.runners.ampscz.qc_interview_audio"
 
+# Frames per block in frame_rms; bounds its working memory to ~70 MB at the default frame length
+RMS_BLOCK_FRAMES = 8192
+
 logger = logging.getLogger(MODULE_NAME)
 logargs = {
     "level": logging.DEBUG,
@@ -54,6 +57,36 @@ console = utils.get_console()
 
 noisy_modules: List[str] = ["numba.core.byteflow", "numba.core.interpreter"]
 utils.silence_logs(noisy_modules=noisy_modules)
+
+
+def frame_rms(y: np.ndarray, frame_length: int, hop_length: int) -> np.ndarray:
+    """
+    Computes librosa.feature.rms(y=y)[0] block by block, with identical output.
+
+    librosa holds every overlapping frame at once, frame_length / hop_length times the signal.
+
+    Args:
+        y (np.ndarray): Mono signal.
+        frame_length (int): Samples per frame.
+        hop_length (int): Samples between frame starts.
+
+    Returns:
+        np.ndarray: RMS of each centered frame.
+    """
+    # librosa's centering: zero-pad half a frame at each end
+    y_padded = np.pad(y, frame_length // 2)
+    n_frames = 1 + (len(y_padded) - frame_length) // hop_length
+
+    blocks = []
+    for start in range(0, n_frames, RMS_BLOCK_FRAMES):
+        stop = min(start + RMS_BLOCK_FRAMES, n_frames)
+        segment = y_padded[start * hop_length: (stop - 1) * hop_length + frame_length]
+        blocks.append(
+            librosa.feature.rms(
+                y=segment, frame_length=frame_length, hop_length=hop_length, center=False
+            )[0]
+        )
+    return np.concatenate(blocks)
 
 
 def qc_audio_file(
@@ -95,11 +128,12 @@ def qc_audio_file(
     if not file_path.exists():
         raise FileNotFoundError(f"Audio file not found: {file_path}")
 
-    # 1) Read (always_2d to get channels)
-    y, sr = sf.read(str(file_path), always_2d=True)
+    # 1) Read (always_2d to get channels); float32 holds 16-bit PCM exactly
+    y, sr = sf.read(str(file_path), always_2d=True, dtype="float32")
     n_channels = y.shape[1]
     # collapse to mono
-    y_mono = np.mean(y, axis=1).astype("float32")
+    y_mono = np.mean(y, axis=1)
+    del y
     n_samples = len(y_mono)
     duration = n_samples / sr
 
@@ -114,9 +148,7 @@ def qc_audio_file(
     # 3) Frame‐level RMS -> silence proportion
     frame_length = 2048
     hop_length = 512
-    rms_frames = librosa.feature.rms(
-        y=y_mono, frame_length=frame_length, hop_length=hop_length
-    )[0]
+    rms_frames = frame_rms(y_mono, frame_length=frame_length, hop_length=hop_length)
     silence_proportion = float(np.mean(rms_frames < silence_rms_thresh))
 
     # 4) Clipping
@@ -143,16 +175,16 @@ def qc_audio_file(
         y_vad = librosa.resample(y_mono, orig_sr=sr, target_sr=vad_sr)
 
     # now pack into 16‐bit PCM
-    pcm16 = (y_vad * 32767).astype(np.int16).tobytes()
+    pcm16 = (y_vad * 32767).astype(np.int16)
 
     # run VAD on y_vad @ vad_sr
     vad = webrtcvad.Vad(vad_mode)
     frame_ms = 30
-    frame_bytes = int(vad_sr * frame_ms / 1000) * 2  # 2 bytes per sample
+    frame_samples = int(vad_sr * frame_ms / 1000)
     voiced, total = 0, 0
-    for offset in range(0, len(pcm16) - frame_bytes + 1, frame_bytes):
+    for offset in range(0, len(pcm16) - frame_samples + 1, frame_samples):
         is_speech = vad.is_speech(
-            pcm16[offset: offset + frame_bytes], sample_rate=vad_sr
+            pcm16[offset: offset + frame_samples].tobytes(), sample_rate=vad_sr
         )
         voiced += 1 if is_speech else 0
         total += 1
