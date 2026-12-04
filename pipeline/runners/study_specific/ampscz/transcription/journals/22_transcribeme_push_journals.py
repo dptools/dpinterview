@@ -57,6 +57,17 @@ study_language_map: Dict[str, str] = {
     "PronetPV": "ITALIAN",
     "PronetSH": "MANDARIN",  # Shanghai
     "PronetSL": "KOREAN",  # Seoul
+
+    "PrescientBM": "ENGLISH",
+    "PrescientCG": "GERMAN",
+    "PrescientCP": "DANISH",
+    "PrescientGW": "KOREAN",
+    "PrescientHK": "CANTONESE",
+    "PrescientJE": "GERMAN",
+    "PrescientLS": "FRENCH",
+    "PrescientME": "ENGLISH",
+    "PrescientSG": "ENGLISH",
+    "PrescientST": "SPANISH"
 }
 
 
