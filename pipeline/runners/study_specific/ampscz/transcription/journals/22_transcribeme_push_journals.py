@@ -213,7 +213,7 @@ if __name__ == "__main__":
 
     COUNTER = 0
 
-    logger.info("Starting transcribeme_push_journals loop...", extra={"markup": True})
+    logger.info("Starting transcribeme_push_journals loop...")
     study_id = studies[0]
     logger.info(f"Using study: {study_id}")
 
@@ -242,7 +242,7 @@ if __name__ == "__main__":
                 sys.exit(0)
             else:
                 study_id = studies[studies.index(study_id) + 1]
-                logger.info(f"Switching to study: {study_id}", extra={"markup": True})
+                logger.info(f"Switching to study: {study_id}")
                 continue
 
         COUNTER += 1
@@ -252,8 +252,7 @@ if __name__ == "__main__":
         )
         source_language = study_language_map.get(study_id, "ENGLISH")
         logger.info(
-            f"Handling Journal: {journal_path} [{source_language}]",
-            extra={"markup": True},
+            f"Handling Journal: {journal_path} [{source_language}]"
         )
 
         subject_journals_root = get_subject_journals_root(
