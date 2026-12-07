@@ -90,6 +90,7 @@ def log_metadata(
         db.record_failure(
             config_file=config_file,
             stage="metadata",
+            error_code="ffprobe_streams_missing",
             identifier=str(source),
             error="ffprobe metadata has no 'streams' key; inserting placeholder "
             "row only - this file will not be retried",
