@@ -176,6 +176,7 @@ if __name__ == "__main__":
                     db.record_failure(
                         config_file=config_file,
                         stage=MODULE_NAME,
+                        error_code="decryption_failed",
                         identifier=str(file_to_decrypt_path),
                         error="Decryption request failed; file marked ignored",
                         identifier_type="file_path",

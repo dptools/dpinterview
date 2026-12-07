@@ -47,6 +47,8 @@ IdentifierType = Literal[
 ErrorCode = Literal[
     "datetime_parse",
     "loose_file",
+    "no_media_files",
+    "day_taken",
     "subject_id_parse",
     "filename_parse",
     "consent_date_missing",
@@ -54,6 +56,7 @@ ErrorCode = Literal[
     "db_write_failure",
     "data_dictionary_import_failed",
     "ffprobe_streams_missing",
+    "recording_too_long",
     "openface_datatype_cast_failed",
     "openface_load_failed",
     "decryption_failed",
@@ -63,6 +66,8 @@ ErrorCode = Literal[
     "interview_not_in_study_list",
     "crawler_stage_failed",
     "other",
+    # record_failure()'s default, so a call site that omits a code is still recorded
+    "unlabelled",
 ]
 
 # Kept out of 'public' so a ledger row can never collide with (or be mistaken

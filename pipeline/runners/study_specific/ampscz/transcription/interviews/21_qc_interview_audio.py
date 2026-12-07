@@ -22,6 +22,7 @@ except ValueError:
     pass
 
 import argparse
+import json
 import logging
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple, List
@@ -33,13 +34,19 @@ import webrtcvad
 from rich.logging import RichHandler
 
 from pipeline import orchestrator
-from pipeline.helpers import cli, db, ffmpeg, utils
+from pipeline.helpers import cli, db, ffmpeg, ffprobe, utils
 from pipeline.helpers.timer import Timer
 from pipeline.models.files import File
 from pipeline.models.transcribeme.audio_qc import AudioQC
 from pipeline.models.transcribeme.wav_conversion import WavConversion
 
 MODULE_NAME = "pipeline.runners.ampscz.qc_interview_audio"
+
+# Frames per block in frame_rms; bounds its working memory to ~70 MB at the default frame length
+RMS_BLOCK_FRAMES = 8192
+
+# Longer recordings go to staff review instead of QC
+MAX_DURATION_SECONDS = 5 * 60 * 60
 
 logger = logging.getLogger(MODULE_NAME)
 logargs = {
@@ -56,11 +63,62 @@ noisy_modules: List[str] = ["numba.core.byteflow", "numba.core.interpreter"]
 utils.silence_logs(noisy_modules=noisy_modules)
 
 
+def frame_rms(y: np.ndarray, frame_length: int, hop_length: int) -> np.ndarray:
+    """
+    Computes librosa.feature.rms(y=y)[0] block by block, with identical output.
+
+    librosa holds every overlapping frame at once, frame_length / hop_length times the signal.
+
+    Args:
+        y (np.ndarray): Mono signal.
+        frame_length (int): Samples per frame.
+        hop_length (int): Samples between frame starts.
+
+    Returns:
+        np.ndarray: RMS of each centered frame.
+    """
+    # librosa's centering: zero-pad half a frame at each end
+    y_padded = np.pad(y, frame_length // 2)
+    n_frames = 1 + (len(y_padded) - frame_length) // hop_length
+
+    blocks = []
+    for start in range(0, n_frames, RMS_BLOCK_FRAMES):
+        stop = min(start + RMS_BLOCK_FRAMES, n_frames)
+        segment = y_padded[start * hop_length: (stop - 1) * hop_length + frame_length]
+        blocks.append(
+            librosa.feature.rms(
+                y=segment, frame_length=frame_length, hop_length=hop_length, center=False
+            )[0]
+        )
+    return np.concatenate(blocks)
+
+
+def probe_duration(source_path: Path) -> Optional[float]:
+    """
+    Reads a recording's duration from its container header, without decoding. Never raises.
+
+    Args:
+        source_path (Path): The source recording.
+
+    Returns:
+        Optional[float]: Duration in seconds, or None if ffprobe fails or reports none.
+    """
+    # System ffprobe, matching the system ffmpeg that convert_audio uses here
+    try:
+        result = ffprobe.ffprobe(file_path=source_path)
+        duration = json.loads(result.json).get("format", {}).get("duration")
+        return float(duration) if result.return_code == 0 and duration else None
+    except (ValueError, OSError) as e:
+        logger.warning(f"Could not probe the duration of {source_path}: {e}")
+        return None
+
+
 def qc_audio_file(
     file_path: Path,
     ref_rms: float = 2e-5,  # reference RMS for dB SPL (20 μPa) - threshold for human hearing
     # basic checks
     min_duration_seconds: float = 1.0,
+    max_duration_seconds: float = MAX_DURATION_SECONDS,
     min_spl_db: float = 50.0,  # minimum SPL in dB
     # silence detection
     silence_rms_thresh: float = 0.001,
@@ -95,11 +153,27 @@ def qc_audio_file(
     if not file_path.exists():
         raise FileNotFoundError(f"Audio file not found: {file_path}")
 
-    # 1) Read (always_2d to get channels)
-    y, sr = sf.read(str(file_path), always_2d=True)
+    # 0) Backstop for sources ffprobe could not time: check the header before loading
+    # A WAV past 4 GB reports only 4 GB of frames: still > 5 h up to 48 kHz stereo
+    info = sf.info(str(file_path))
+    header_duration = info.frames / info.samplerate
+    if header_duration > max_duration_seconds:
+        return (
+            False,
+            {
+                "sample_rate": info.samplerate,
+                "channels": info.channels,
+                "duration_seconds": header_duration,
+            },
+            {"too_long": True},
+        )
+
+    # 1) Read (always_2d to get channels); float32 holds 16-bit PCM exactly
+    y, sr = sf.read(str(file_path), always_2d=True, dtype="float32")
     n_channels = y.shape[1]
     # collapse to mono
-    y_mono = np.mean(y, axis=1).astype("float32")
+    y_mono = np.mean(y, axis=1)
+    del y
     n_samples = len(y_mono)
     duration = n_samples / sr
 
@@ -114,9 +188,7 @@ def qc_audio_file(
     # 3) Frame‐level RMS -> silence proportion
     frame_length = 2048
     hop_length = 512
-    rms_frames = librosa.feature.rms(
-        y=y_mono, frame_length=frame_length, hop_length=hop_length
-    )[0]
+    rms_frames = frame_rms(y_mono, frame_length=frame_length, hop_length=hop_length)
     silence_proportion = float(np.mean(rms_frames < silence_rms_thresh))
 
     # 4) Clipping
@@ -143,16 +215,16 @@ def qc_audio_file(
         y_vad = librosa.resample(y_mono, orig_sr=sr, target_sr=vad_sr)
 
     # now pack into 16‐bit PCM
-    pcm16 = (y_vad * 32767).astype(np.int16).tobytes()
+    pcm16 = (y_vad * 32767).astype(np.int16)
 
     # run VAD on y_vad @ vad_sr
     vad = webrtcvad.Vad(vad_mode)
     frame_ms = 30
-    frame_bytes = int(vad_sr * frame_ms / 1000) * 2  # 2 bytes per sample
+    frame_samples = int(vad_sr * frame_ms / 1000)
     voiced, total = 0, 0
-    for offset in range(0, len(pcm16) - frame_bytes + 1, frame_bytes):
+    for offset in range(0, len(pcm16) - frame_samples + 1, frame_samples):
         is_speech = vad.is_speech(
-            pcm16[offset: offset + frame_bytes], sample_rate=vad_sr
+            pcm16[offset: offset + frame_samples].tobytes(), sample_rate=vad_sr
         )
         voiced += 1 if is_speech else 0
         total += 1
@@ -519,6 +591,28 @@ if __name__ == "__main__":
             f"Handling Audio: {audio_path}",
             extra={"markup": True},
         )
+
+        # Flag overlong recordings for staff before spending a conversion on them
+        source_duration = probe_duration(audio_path)
+        if source_duration is not None and source_duration > MAX_DURATION_SECONDS:
+            skipped_files.append(audio_path)
+            logger.warning(
+                f"Skipped {audio_path}: {source_duration / 3600:.1f} h exceeds the QC limit"
+            )
+            db.record_failure(
+                config_file=config_file,
+                stage=MODULE_NAME,
+                error_code="recording_too_long",
+                identifier=str(audio_path),
+                error=(
+                    f"Recording is {source_duration / 3600:.1f} h, over the "
+                    f"{MAX_DURATION_SECONDS / 3600:.0f} h audio QC limit"
+                ),
+                identifier_type="file_path",
+                study_id=study_id,
+                subject_id=subject_id,
+            )
+            continue
 
         subject_interviews_root = get_subject_interviews_root(
             config_file=config_file, subject_id=subject_id, study_id=study_id

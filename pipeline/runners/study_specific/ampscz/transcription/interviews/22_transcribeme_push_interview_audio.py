@@ -163,6 +163,7 @@ def get_interview_session_number(
         db.record_failure(
             config_file=config_file,
             stage=MODULE_NAME,
+            error_code="interview_not_in_study_list",
             identifier=interview_name,
             error="Interview not found in its own study's interview list; "
             "cannot compute a session number",
