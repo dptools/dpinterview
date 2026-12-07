@@ -272,7 +272,9 @@ def construct_sftp_upload_path(
 
     file_name = file_name.replace("-", "_")
 
-    sftp_upload_path = f"/{study_name}/audio/{file_name}"
+    # Without a study root (e.g. Prescient), files go to /audio on the SFTP server
+    study_root = f"/{study_name}" if study_name else ""
+    sftp_upload_path = f"{study_root}/audio/{file_name}"
     return sftp_upload_path
 
 
@@ -385,7 +387,7 @@ if __name__ == "__main__":
             interview_name=interview_name,
             interview_type=interview_type,
             source_language=source_language,
-            study_name=config_params['study_root_name']
+            study_name=config_params.get("study_root_name", "")
         )
 
         sftp_credentials = sftp.get_sftp_credentials(
