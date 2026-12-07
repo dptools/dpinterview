@@ -300,6 +300,7 @@ def construct_insert_queries(
             db.record_failure(
                 config_file=config_file,
                 stage="load_openface",
+                error_code="openface_datatype_cast_failed",
                 identifier=interview_name,
                 error=e,
                 identifier_type="interview_name",

@@ -135,6 +135,7 @@ if __name__ == "__main__":
         db.record_failure(
             config_file=config_file,
             stage=MODULE_NAME,
+            error_code="openface_load_failed",
             identifier=interview_name or "unknown",
             error=e,
             identifier_type="interview_name",
