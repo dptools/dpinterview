@@ -253,6 +253,7 @@ def process_transcript(
                 db.record_failure(
                     config_file=config_file,
                     stage=MODULE_NAME,
+                    error_code="llm_prompt_build_failed",
                     identifier=str(transcript_path),
                     error=e,
                     identifier_type="file_path",
@@ -423,6 +424,7 @@ if __name__ == "__main__":
                 db.record_failure(
                     config_file=config_file,
                     stage=MODULE_NAME,
+                    error_code="llm_language_identification_failed",
                     identifier=str(file_to_process),
                     error=e,
                     identifier_type="file_path",

@@ -275,6 +275,7 @@ def process_transcript(
                         db.record_failure(
                             config_file=config_file,
                             stage=MODULE_NAME,
+                            error_code="llm_prompt_build_failed",
                             identifier=str(transcript_path),
                             error=e,
                             identifier_type="file_path",

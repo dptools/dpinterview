@@ -347,6 +347,7 @@ if __name__ == "__main__":
                     db.record_failure(
                         config_file=config_file,
                         stage=MODULE_NAME,
+                        error_code="transcribeme_pull_failed",
                         identifier=str(transcript_path),
                         error=e,
                         identifier_type="file_path",
