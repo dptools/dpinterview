@@ -301,9 +301,9 @@ def execute_queries(
 def record_failure(
     config_file: Path,
     stage: str,
-    error_code: str,
     identifier: str,
     error: Union[str, Exception],
+    error_code: str = "unlabelled",
     identifier_type: Literal[
         "file_path", "study", "interview_name", "subject", "batch", "other"
     ] = "file_path",
@@ -322,14 +322,15 @@ def record_failure(
     Args:
         config_file (Path): The path to the configuration file.
         stage (str): The pipeline stage/module the failure occurred in.
-        error_code (str): A short, stable code for *why* this failed (e.g.
-            "datetime_parse"), shared across every occurrence of the same kind
-            of failure regardless of identifier or exact message - see
-            pipeline.models.pipeline_failures.ErrorCode for the known set.
         identifier (str): What failed - a file path when known, otherwise the
             most specific thing available (study_id, a batch description, etc).
         error (Union[str, Exception]): The error. If an Exception is passed,
             its class name is recorded as the error type.
+        error_code (str, optional): A short, stable code for *why* this failed (e.g.
+            "datetime_parse"), shared across every occurrence of the same kind
+            of failure regardless of identifier or exact message - see
+            pipeline.models.pipeline_failures.ErrorCode for the known set.
+            Defaults to "unlabelled".
         identifier_type (str, optional): The kind of thing `identifier` is.
             Defaults to "file_path".
         study_id (str, optional): The study this failure occurred in, if known,

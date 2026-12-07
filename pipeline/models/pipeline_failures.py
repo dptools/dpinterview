@@ -63,6 +63,8 @@ ErrorCode = Literal[
     "interview_not_in_study_list",
     "crawler_stage_failed",
     "other",
+    # record_failure()'s default, so a call site that omits a code is still recorded
+    "unlabelled",
 ]
 
 # Kept out of 'public' so a ledger row can never collide with (or be mistaken
