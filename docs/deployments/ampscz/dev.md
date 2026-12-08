@@ -1,0 +1,68 @@
+# AMPSCZ dev environment
+
+A dev clone on the `ampscz-dev` branch runs against a copied sample of subjects and its own
+database, so pipeline changes can be dry-run without touching the scheduled prod runs.
+
+## What keeps dev off prod
+
+- **No real paths in the dev config.** `enforce_real=True` returns `[general] data_root`, which
+  in dev is the stub. The real tree appears only as `[dev_root] source_root`, read only by
+  `pipeline/scripts/build_dev_root.py`.
+- **A dev Postgres role** that owns `dpinterview_dev`, plus a separate read-only role on prod
+  used only to select the sample.
+- **Drop guard.** `init_db` and `init_dist_table` refuse to run unless the connected database
+  name ends in `_dev` (`db.assert_dev_database`).
+- **Separate clone, separate config.** The default config is `<clone>/config.ini`, resolved from
+  the script's location rather than the working directory.
+
+Dev differs from prod in code only in `build_dev_root.py` and the TranscribeMe stand-in
+(`[transcribeme_sftp] local_root`, see `sftp.LocalSftpStandIn`). It does not exercise the
+vendor side, the acoustic pipeline, or full-corpus scale.
+
+## Setup
+
+1. **Database** (as a Postgres admin; `<prod_db>` is the prod database name):
+
+   ```sql
+   CREATE ROLE dpinterview_dev LOGIN PASSWORD '...';
+   CREATE DATABASE dpinterview_dev OWNER dpinterview_dev;
+
+   CREATE ROLE dpinterview_prod_ro LOGIN PASSWORD '...';
+   GRANT CONNECT ON DATABASE <prod_db> TO dpinterview_prod_ro;
+   \c <prod_db>
+   GRANT USAGE ON SCHEMA public TO dpinterview_prod_ro;
+   GRANT SELECT ON ALL TABLES IN SCHEMA public TO dpinterview_prod_ro;
+   ```
+
+   Copy prod's schema rather than running `init_db`, which does not create the `transcribeme`
+   tables:
+
+   ```bash
+   pg_dump --schema-only --no-owner --no-privileges -d <prod_db> \
+     | psql -U dpinterview_dev -d dpinterview_dev
+   ```
+
+2. **Key files.** `~/.keys/db_creds_dev.ini` holds `[postgresql]` and `[openface_db]` sections
+   for the dev role; `~/.keys/db_creds_prod_readonly.ini` holds `[postgresql_prod_readonly]` for
+   the read-only role. Each section has `host`, `port`, `database`, `user`, `password`.
+
+3. **Clone.** The directory must be named `dpinterview`: every script locates its imports by
+   walking up to a parent of that name.
+
+   ```bash
+   git clone -b ampscz-dev <remote> ~/dev/dpinterview
+   cd ~/dev/dpinterview
+   cp dev.config.ini config.ini   # then replace every <user>
+   mkdir -p ~/dev/tmp ~/dev/audio_processing_input ~/dev/audio_processing_output data/logs
+   ```
+
+4. **Stub root.** Rebuild whenever a fresh sample is wanted; it only deletes a stub it built.
+
+   ```bash
+   python pipeline/scripts/build_dev_root.py
+   ```
+
+5. **Run** crawlers and runners from the clone without `-c`; each logs the config it used.
+
+6. **Dashboard.** Run a second `dpinterview-web` from its dev branch with
+   `PG_database=dpinterview_dev`, on its own port (`npx next start -p 3001`).
