@@ -1,0 +1,305 @@
+#!/usr/bin/env python
+"""
+Builds the dev stub data root: a copied sample of subjects from the real PHOENIX tree.
+
+Samples every subject with an unmatched runsheet or interview, plus a stable ~10% of
+the rest. Copies only raw/ inputs, so dev regenerates every pipeline output itself.
+"""
+
+import sys
+from pathlib import Path
+
+file = Path(__file__).resolve()
+parent = file.parent
+ROOT = None
+for parent in file.parents:
+    if parent.name == "dpinterview":
+        ROOT = parent
+sys.path.append(str(ROOT))
+
+# remove current directory from path
+try:
+    sys.path.remove(str(parent))
+except ValueError:
+    pass
+
+import argparse
+import hashlib
+import json
+import logging
+import shutil
+from datetime import datetime
+from typing import Dict, List, Set, Tuple, TypedDict
+
+import pandas as pd
+from rich.logging import RichHandler
+
+from pipeline import orchestrator
+from pipeline.helpers import db, utils
+
+MODULE_NAME = "build_dev_root"
+
+logger = logging.getLogger(MODULE_NAME)
+logargs = {
+    "level": logging.DEBUG,
+    "format": "%(message)s",
+    "handlers": [RichHandler(rich_tracebacks=True)],
+}
+logging.basicConfig(**logargs)
+
+console = utils.get_console()
+
+SAMPLE_FRACTION = 0.10
+MANIFEST_NAME = "dev_root_manifest.json"
+PROD_READONLY_DB = "postgresql_prod_readonly"
+
+# Subjects with an unresolved runsheet/interview mismatch. Mirrors the dashboard's
+# missing-runsheet and missing routes (dpinterview-web/src/app/api/v1/issues/unresolved/)
+# and its RUNSHEET_MATCH_ERROR_CODES.
+PROBLEM_SUBJECTS_QUERY = """
+SELECT DISTINCT i.study_id, i.subject_id
+FROM public.interviews i
+    INNER JOIN public.interview_parts ip ON i.interview_name = ip.interview_name
+WHERE NOT EXISTS (
+    SELECT 1 FROM public.expected_interviews e
+    WHERE e.subject_id = i.subject_id
+        AND e.study_id = i.study_id
+        AND e.expected_interview_type = i.interview_type
+        AND ABS(e.expected_interview_day - ip.interview_day) <= 10
+)
+UNION
+SELECT DISTINCT e.study_id, e.subject_id
+FROM public.expected_interviews e
+WHERE e.expected_interview_date <= CURRENT_DATE
+    AND NOT EXISTS (
+        SELECT 1 FROM public.interview_parts ip
+            INNER JOIN public.interviews i ON ip.interview_name = i.interview_name
+        WHERE i.subject_id = e.subject_id
+            AND i.study_id = e.study_id
+            AND i.interview_type = e.expected_interview_type
+            AND ABS(e.expected_interview_day - ip.interview_day) <= 10
+    )
+UNION
+SELECT DISTINCT pf_study_id, pf_subject_id
+FROM public.pipeline_failures
+WHERE pf_resolved IS FALSE
+    AND pf_subject_id IS NOT NULL
+    AND pf_error_code IN ('datetime_parse', 'loose_file')
+"""
+
+
+class SampledSubject(TypedDict):
+    """One sampled subject and why it was chosen ('problem' or 'sample')."""
+
+    study_id: str
+    subject_id: str
+    reason: str
+
+
+def check_roots_are_separate(source_root: Path, stub_root: Path) -> None:
+    """
+    Refuses to continue if the stub root could overlap the real source tree.
+
+    Args:
+        source_root (Path): The real PHOENIX root ([dev_root] source_root).
+        stub_root (Path): The dev data root ([general] data_root).
+
+    Raises:
+        RuntimeError: If either root is the other or lies inside it.
+    """
+    source_root = source_root.resolve()
+    stub_root = stub_root.resolve()
+    if (
+        source_root == stub_root
+        or source_root in stub_root.parents
+        or stub_root in source_root.parents
+    ):
+        raise RuntimeError(f"Stub root {stub_root} overlaps source root {source_root}.")
+
+
+def clear_stub_root(stub_root: Path) -> None:
+    """
+    Deletes a previous stub root, only if this script built it.
+
+    Args:
+        stub_root (Path): The dev data root to clear.
+
+    Raises:
+        RuntimeError: If the directory exists but carries no manifest from this script.
+    """
+    if not stub_root.exists() or not any(stub_root.iterdir()):
+        return
+    if not (stub_root / MANIFEST_NAME).is_file():
+        raise RuntimeError(
+            f"{stub_root} exists but has no {MANIFEST_NAME}; refusing to delete it."
+        )
+    logger.info(f"Removing previous stub root: {stub_root}")
+    shutil.rmtree(stub_root)
+
+
+def read_study_roster(source_root: Path, study_id: str) -> pd.DataFrame:
+    """
+    Reads a study's subject metadata CSV from the real tree.
+
+    Args:
+        source_root (Path): The real PHOENIX root.
+        study_id (str): The study to read.
+
+    Returns:
+        pd.DataFrame: The study's metadata rows, one per subject.
+    """
+    metadata_path = source_root / "PROTECTED" / study_id / f"{study_id}_metadata.csv"
+    return pd.read_csv(metadata_path)
+
+
+def is_in_stable_sample(subject_id: str) -> bool:
+    """
+    Decides sample membership from a hash of the subject ID, so it holds across rebuilds.
+
+    Args:
+        subject_id (str): The subject to test.
+
+    Returns:
+        bool: True if the subject falls in the SAMPLE_FRACTION sample.
+    """
+    digest = hashlib.sha256(subject_id.encode("utf-8")).hexdigest()
+    return int(digest[:8], 16) / 0xFFFFFFFF < SAMPLE_FRACTION
+
+
+def select_subjects(
+    config_file: Path, rosters: Dict[str, pd.DataFrame]
+) -> List[SampledSubject]:
+    """
+    Selects every problem subject plus the stable sample of all other rostered subjects.
+
+    Args:
+        config_file (Path): The dev config file (for the read-only prod connection).
+        rosters (Dict[str, pd.DataFrame]): Each study's metadata, keyed by study ID.
+
+    Returns:
+        List[SampledSubject]: The chosen subjects, sorted by study then subject.
+    """
+    problems_df = db.execute_sql(
+        config_file=config_file, query=PROBLEM_SUBJECTS_QUERY, db=PROD_READONLY_DB
+    )
+    problem_keys: Set[Tuple[str, str]] = {
+        (row["study_id"], row["subject_id"])
+        for _, row in problems_df.iterrows()
+        if row["study_id"] in rosters
+    }
+
+    sampled: List[SampledSubject] = [
+        {"study_id": study_id, "subject_id": subject_id, "reason": "problem"}
+        for study_id, subject_id in problem_keys
+    ]
+    for study_id, roster in rosters.items():
+        for subject_id in roster["Subject ID"].astype(str):
+            if (study_id, subject_id) in problem_keys:
+                continue
+            if is_in_stable_sample(subject_id):
+                sampled.append(
+                    {"study_id": study_id, "subject_id": subject_id, "reason": "sample"}
+                )
+
+    return sorted(sampled, key=lambda s: (s["study_id"], s["subject_id"]))
+
+
+def copy_sample(
+    source_root: Path,
+    stub_root: Path,
+    rosters: Dict[str, pd.DataFrame],
+    subjects: List[SampledSubject],
+) -> None:
+    """
+    Copies each sampled subject's raw/ tree and a roster filtered to the sample.
+
+    Args:
+        source_root (Path): The real PHOENIX root.
+        stub_root (Path): The dev data root to populate.
+        rosters (Dict[str, pd.DataFrame]): Each study's metadata, keyed by study ID.
+        subjects (List[SampledSubject]): The subjects to copy.
+    """
+    for study_id, roster in rosters.items():
+        study_subjects = {s["subject_id"] for s in subjects if s["study_id"] == study_id}
+        # Unfiltered, unsampled subjects would all surface as 'missing' in dev.
+        filtered = roster[roster["Subject ID"].astype(str).isin(study_subjects)]
+        study_dir = stub_root / "PROTECTED" / study_id
+        study_dir.mkdir(parents=True, exist_ok=True)
+        filtered.to_csv(study_dir / f"{study_id}_metadata.csv", index=False)
+
+    with utils.get_progress_bar() as progress:
+        task = progress.add_task("Copying subjects...", total=len(subjects))
+        for subject in subjects:
+            relative = Path("PROTECTED", subject["study_id"], "raw", subject["subject_id"])
+            if (source_root / relative).is_dir():
+                # copytree's default copy2 keeps mtimes, which date fallback may read
+                shutil.copytree(source_root / relative, stub_root / relative)
+            else:
+                logger.warning(f"No raw directory for {relative}; skipping.")
+            progress.update(task, advance=1)
+
+    # Data dictionary read by 6_import_data_dictionary.py
+    data_dictionary = Path("GENERAL", "redcap_metadata.csv")
+    (stub_root / data_dictionary).parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source_root / data_dictionary, stub_root / data_dictionary)
+
+
+def write_manifest(stub_root: Path, subjects: List[SampledSubject]) -> None:
+    """
+    Records what the stub root holds; its presence also authorizes the next rebuild.
+
+    Args:
+        stub_root (Path): The dev data root.
+        subjects (List[SampledSubject]): The subjects copied into it.
+    """
+    manifest = {
+        "built_at": datetime.now().isoformat(timespec="seconds"),
+        "sample_fraction": SAMPLE_FRACTION,
+        "subjects": subjects,
+    }
+    with open(stub_root / MANIFEST_NAME, "w", encoding="utf-8") as f:
+        json.dump(manifest, f, indent=2)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        prog=MODULE_NAME, description="Build the dev stub data root."
+    )
+    parser.add_argument(
+        "-c", "--config", type=str, help="Path to the config file.", required=False
+    )
+    args = parser.parse_args()
+
+    if args.config:
+        config_file = Path(args.config).resolve()
+    else:
+        config_file = utils.get_config_file_path()
+
+    utils.configure_logging(
+        config_file=config_file, module_name=MODULE_NAME, logger=logger
+    )
+    console.rule(f"[bold red]{MODULE_NAME}")
+    logger.info(f"Using config file: {config_file}")
+
+    source_root = Path(utils.config(config_file, section="dev_root")["source_root"])
+    stub_root = orchestrator.get_data_root(config_file=config_file)
+    check_roots_are_separate(source_root=source_root, stub_root=stub_root)
+
+    studies = orchestrator.get_studies(config_file=config_file)
+    rosters = {
+        study_id: read_study_roster(source_root=source_root, study_id=study_id)
+        for study_id in studies
+    }
+    subjects = select_subjects(config_file=config_file, rosters=rosters)
+    n_problem = sum(s["reason"] == "problem" for s in subjects)
+    logger.info(f"Selected {len(subjects)} subjects ({n_problem} with problems).")
+
+    clear_stub_root(stub_root=stub_root)
+    copy_sample(
+        source_root=source_root,
+        stub_root=stub_root,
+        rosters=rosters,
+        subjects=subjects,
+    )
+    write_manifest(stub_root=stub_root, subjects=subjects)
+    logger.info(f"Built stub root at {stub_root}")
