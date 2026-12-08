@@ -56,9 +56,11 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    mkdir -p ~/dev/tmp ~/dev/audio_processing_input ~/dev/audio_processing_output data/logs
    ```
 
-4. **Stub root.** Rebuild whenever a fresh sample is wanted; it only deletes a stub it built.
-   Each build also replaces dev's `manual_qc`, `dashboard_actions` and `datetime_overrides`
-   with prod's current rows, so entries made through the dev dashboard do not survive a rebuild.
+4. **Stub root.** Rerun to refresh the sample: only new or changed `raw/` files are copied,
+   subjects that left the sample lose their `raw/` copy, and dev's own outputs are kept. For a
+   full reset, delete the stub directory first. It refuses to touch a stub it did not create.
+   Each run also replaces dev's `manual_qc`, `dashboard_actions` and `datetime_overrides`
+   with prod's current rows, so entries made through the dev dashboard do not survive a rerun.
    The audio QC override is not copied: it lives on `transcribeme.audio_qc` rows the dev
    pipeline creates itself.
 

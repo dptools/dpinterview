@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 """
-Builds the dev stub data root: a copied sample of subjects from the real PHOENIX tree.
+Syncs the dev stub data root: a mirrored sample of subjects from the real PHOENIX tree.
 
-Samples every subject with an unmatched runsheet or interview, plus a stable ~10% of
-the rest. Copies only raw/ inputs, so dev regenerates every pipeline output itself, and
-refreshes staff-entered resolutions (manual QC, overrides) from prod.
+Samples every subject with an unmatched runsheet or interview, plus a stable ~10% of the
+rest, and mirrors only their raw/ inputs (changed files only); dev's own outputs are kept.
+Also refreshes staff-entered resolutions (manual QC, overrides) from prod.
 """
 
 import sys
@@ -30,6 +30,7 @@ import io
 import json
 import logging
 import shutil
+import subprocess
 from datetime import datetime
 from typing import Dict, List, Set, Tuple, TypedDict
 
@@ -126,24 +127,38 @@ def check_roots_are_separate(source_root: Path, stub_root: Path) -> None:
         raise RuntimeError(f"Stub root {stub_root} overlaps source root {source_root}.")
 
 
-def clear_stub_root(stub_root: Path) -> None:
+def check_stub_is_ours(stub_root: Path) -> None:
     """
-    Deletes a previous stub root, only if this script built it.
+    Refuses to modify a non-empty stub root that this script did not create.
 
     Args:
-        stub_root (Path): The dev data root to clear.
+        stub_root (Path): The dev data root.
 
     Raises:
-        RuntimeError: If the directory exists but carries no manifest from this script.
+        RuntimeError: If the directory has contents but no manifest from this script.
     """
     if not stub_root.exists() or not any(stub_root.iterdir()):
         return
     if not (stub_root / MANIFEST_NAME).is_file():
         raise RuntimeError(
-            f"{stub_root} exists but has no {MANIFEST_NAME}; refusing to delete it."
+            f"{stub_root} exists but has no {MANIFEST_NAME}; refusing to modify it."
         )
-    logger.info(f"Removing previous stub root: {stub_root}")
-    shutil.rmtree(stub_root)
+
+
+def prune_departed_subjects(stub_root: Path, subjects: List[SampledSubject]) -> None:
+    """
+    Removes the raw/ copies of subjects no longer in the sample, keeping dev outputs.
+
+    Args:
+        stub_root (Path): The dev data root.
+        subjects (List[SampledSubject]): The current sample.
+    """
+    sampled = {(s["study_id"], s["subject_id"]) for s in subjects}
+    for subject_dir in stub_root.glob("PROTECTED/*/raw/*"):
+        study_id = subject_dir.parent.parent.name
+        if subject_dir.is_dir() and (study_id, subject_dir.name) not in sampled:
+            logger.info(f"Removing departed subject: {subject_dir}")
+            shutil.rmtree(subject_dir)
 
 
 def read_study_roster(source_root: Path, study_id: str) -> pd.DataFrame:
@@ -163,7 +178,7 @@ def read_study_roster(source_root: Path, study_id: str) -> pd.DataFrame:
 
 def is_in_stable_sample(subject_id: str) -> bool:
     """
-    Decides sample membership from a hash of the subject ID, so it holds across rebuilds.
+    Decides sample membership from a hash of the subject ID, so it holds across runs.
 
     Args:
         subject_id (str): The subject to test.
@@ -213,20 +228,20 @@ def select_subjects(
     return sorted(sampled, key=lambda s: (s["study_id"], s["subject_id"]))
 
 
-def copy_sample(
+def sync_sample(
     source_root: Path,
     stub_root: Path,
     rosters: Dict[str, pd.DataFrame],
     subjects: List[SampledSubject],
 ) -> None:
     """
-    Copies each sampled subject's raw/ tree and a roster filtered to the sample.
+    Mirrors each sampled subject's raw/ tree and writes rosters filtered to the sample.
 
     Args:
         source_root (Path): The real PHOENIX root.
         stub_root (Path): The dev data root to populate.
         rosters (Dict[str, pd.DataFrame]): Each study's metadata, keyed by study ID.
-        subjects (List[SampledSubject]): The subjects to copy.
+        subjects (List[SampledSubject]): The subjects to mirror.
     """
     for study_id, roster in rosters.items():
         study_subjects = {s["subject_id"] for s in subjects if s["study_id"] == study_id}
@@ -237,14 +252,25 @@ def copy_sample(
         filtered.to_csv(study_dir / f"{study_id}_metadata.csv", index=False)
 
     with utils.get_progress_bar() as progress:
-        task = progress.add_task("Copying subjects...", total=len(subjects))
+        task = progress.add_task("Syncing subjects...", total=len(subjects))
         for subject in subjects:
             relative = Path("PROTECTED", subject["study_id"], "raw", subject["subject_id"])
             if (source_root / relative).is_dir():
-                # copytree's default copy2 keeps mtimes, which date fallback may read
-                shutil.copytree(source_root / relative, stub_root / relative)
+                (stub_root / relative).mkdir(parents=True, exist_ok=True)
+                # -a keeps mtimes (date fallback may read them) and skips unchanged files
+                subprocess.run(
+                    [
+                        "rsync",
+                        "-a",
+                        "--delete",
+                        f"{source_root / relative}/",
+                        f"{stub_root / relative}/",
+                    ],
+                    check=True,
+                )
             else:
                 logger.warning(f"No raw directory for {relative}; skipping.")
+                shutil.rmtree(stub_root / relative, ignore_errors=True)
             progress.update(task, advance=1)
 
     # Data dictionary read by 6_import_data_dictionary.py
@@ -287,17 +313,17 @@ def copy_resolution_tables(config_file: Path) -> None:
 
 def write_manifest(stub_root: Path, subjects: List[SampledSubject], complete: bool) -> None:
     """
-    Records what the stub root holds; its presence also authorizes the next rebuild.
+    Records what the stub root holds; its presence also authorizes the next sync.
 
     Args:
         stub_root (Path): The dev data root.
         subjects (List[SampledSubject]): The subjects copied into it.
-        complete (bool): False while copying, so a failed build stays rebuildable.
+        complete (bool): False while syncing, so an interrupted run is visible.
     """
     stub_root.mkdir(parents=True, exist_ok=True)
     manifest = {
         "complete": complete,
-        "built_at": datetime.now().isoformat(timespec="seconds"),
+        "synced_at": datetime.now().isoformat(timespec="seconds"),
         "sample_fraction": SAMPLE_FRACTION,
         "subjects": subjects,
     }
@@ -307,7 +333,7 @@ def write_manifest(stub_root: Path, subjects: List[SampledSubject], complete: bo
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
-        prog=MODULE_NAME, description="Build the dev stub data root."
+        prog=MODULE_NAME, description="Sync the dev stub data root."
     )
     parser.add_argument(
         "-c", "--config", type=str, help="Path to the config file.", required=False
@@ -338,9 +364,10 @@ if __name__ == "__main__":
     n_problem = sum(s["reason"] == "problem" for s in subjects)
     logger.info(f"Selected {len(subjects)} subjects ({n_problem} with problems).")
 
-    clear_stub_root(stub_root=stub_root)
+    check_stub_is_ours(stub_root=stub_root)
     write_manifest(stub_root=stub_root, subjects=subjects, complete=False)
-    copy_sample(
+    prune_departed_subjects(stub_root=stub_root, subjects=subjects)
+    sync_sample(
         source_root=source_root,
         stub_root=stub_root,
         rosters=rosters,
@@ -348,4 +375,4 @@ if __name__ == "__main__":
     )
     copy_resolution_tables(config_file=config_file)
     write_manifest(stub_root=stub_root, subjects=subjects, complete=True)
-    logger.info(f"Built stub root at {stub_root}")
+    logger.info(f"Synced stub root at {stub_root}")
