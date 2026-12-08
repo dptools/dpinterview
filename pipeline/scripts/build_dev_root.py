@@ -3,7 +3,8 @@
 Builds the dev stub data root: a copied sample of subjects from the real PHOENIX tree.
 
 Samples every subject with an unmatched runsheet or interview, plus a stable ~10% of
-the rest. Copies only raw/ inputs, so dev regenerates every pipeline output itself.
+the rest. Copies only raw/ inputs, so dev regenerates every pipeline output itself, and
+refreshes staff-entered resolutions (manual QC, overrides) from prod.
 """
 
 import sys
@@ -25,6 +26,7 @@ except ValueError:
 
 import argparse
 import hashlib
+import io
 import json
 import logging
 import shutil
@@ -32,6 +34,7 @@ from datetime import datetime
 from typing import Dict, List, Set, Tuple, TypedDict
 
 import pandas as pd
+import psycopg2
 from rich.logging import RichHandler
 
 from pipeline import orchestrator
@@ -52,6 +55,13 @@ console = utils.get_console()
 SAMPLE_FRACTION = 0.10
 MANIFEST_NAME = "dev_root_manifest.json"
 PROD_READONLY_DB = "postgresql_prod_readonly"
+
+# Staff-entered resolutions the pipeline can't regenerate, as (table, serial id column).
+RESOLUTION_TABLES = [
+    ("public.manual_qc", None),
+    ("public.dashboard_actions", "da_id"),
+    ("pipeline_ledger.datetime_overrides", "do_id"),
+]
 
 # Adapted from dpinterview-web's missing-runsheet/missing issue routes, without the manual_qc
 # exclusion (dev has no manual_qc rows) and with expected interviews bounded to past dates.
@@ -243,6 +253,38 @@ def copy_sample(
     shutil.copy2(source_root / data_dictionary, stub_root / data_dictionary)
 
 
+def copy_resolution_tables(config_file: Path) -> None:
+    """
+    Replaces the dev copies of RESOLUTION_TABLES with prod's current rows.
+
+    Args:
+        config_file (Path): The dev config file (read-only prod and dev connections).
+    """
+    db.assert_dev_database(config_file=config_file)
+    prod_conn = psycopg2.connect(**db.get_db_credentials(config_file, db=PROD_READONLY_DB))
+    dev_conn = psycopg2.connect(**db.get_db_credentials(config_file))
+    try:
+        with prod_conn.cursor() as prod_cur, dev_conn.cursor() as dev_cur:
+            for table, id_column in RESOLUTION_TABLES:
+                buffer = io.StringIO()
+                prod_cur.copy_expert(f"COPY {table} TO STDOUT", buffer)
+                buffer.seek(0)
+                dev_cur.execute(f"TRUNCATE {table}")
+                dev_cur.copy_expert(f"COPY {table} FROM STDIN", buffer)
+                copied = dev_cur.rowcount
+                if id_column:
+                    # Copied ids bypass the sequence; advance it so dev inserts don't collide
+                    dev_cur.execute(
+                        f"SELECT setval(pg_get_serial_sequence('{table}', '{id_column}'), "
+                        f"COALESCE(MAX({id_column}), 0) + 1, false) FROM {table}"
+                    )
+                logger.info(f"Copied {table} from prod ({copied} rows).")
+        dev_conn.commit()
+    finally:
+        prod_conn.close()
+        dev_conn.close()
+
+
 def write_manifest(stub_root: Path, subjects: List[SampledSubject], complete: bool) -> None:
     """
     Records what the stub root holds; its presence also authorizes the next rebuild.
@@ -304,5 +346,6 @@ if __name__ == "__main__":
         rosters=rosters,
         subjects=subjects,
     )
+    copy_resolution_tables(config_file=config_file)
     write_manifest(stub_root=stub_root, subjects=subjects, complete=True)
     logger.info(f"Built stub root at {stub_root}")

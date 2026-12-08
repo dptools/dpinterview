@@ -57,6 +57,10 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    ```
 
 4. **Stub root.** Rebuild whenever a fresh sample is wanted; it only deletes a stub it built.
+   Each build also replaces dev's `manual_qc`, `dashboard_actions` and `datetime_overrides`
+   with prod's current rows, so entries made through the dev dashboard do not survive a rebuild.
+   The audio QC override is not copied: it lives on `transcribeme.audio_qc` rows the dev
+   pipeline creates itself.
 
    ```bash
    python pipeline/scripts/build_dev_root.py

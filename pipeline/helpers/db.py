@@ -454,7 +454,7 @@ def assert_dev_database(config_file: Path, db: str = "postgresql") -> None:
     )
     if database_name is None or not database_name.endswith("_dev"):
         raise RuntimeError(
-            f"Refusing to drop tables in '{database_name}': only *_dev databases allowed."
+            f"Refusing destructive operation on '{database_name}': only *_dev databases allowed."
         )
 
 
