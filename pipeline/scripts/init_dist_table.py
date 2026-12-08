@@ -181,6 +181,8 @@ if __name__ == "__main__":
         console.print(f"[red]CSV file '{csv_file}' is empty.")
         sys.exit(1)
 
+    db.assert_dev_database(config_file=config_file, db="openface_db")
+
     queries = []
 
     # Drop queries
