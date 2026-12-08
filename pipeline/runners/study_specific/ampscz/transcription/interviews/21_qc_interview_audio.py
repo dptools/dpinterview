@@ -177,6 +177,17 @@ def qc_audio_file(
     n_samples = len(y_mono)
     duration = n_samples / sr
 
+    # Guard against empty/invalid audio payloads (e.g., a converted WAV with no samples).
+    if sr <= 0 or n_samples == 0:
+        metrics: Dict[str, Any] = {
+            "sample_rate": sr,
+            "channels": n_channels,
+            "duration_seconds": duration,
+            "n_samples": n_samples,
+        }
+        fails: Dict[str, bool] = {"empty_audio": True}
+        return False, metrics, fails
+
     # 2) Level metrics
     overall_rms = float(np.sqrt(np.mean(y_mono**2)))
     peak_amplitude = float(np.max(np.abs(y_mono)))
@@ -540,7 +551,11 @@ if __name__ == "__main__":
         "PronetWU",
         "PronetYA",
     ]
-    held_studies = []
+
+    ffmpeg_params = utils.config(config_file, section="ffmpeg")
+    ffmpeg_bin_path = ffmpeg_params.get("ffmpeg_bin_path", None)
+    if ffmpeg_bin_path:
+        ffmpeg.set_ffmpeg_bin_path(ffmpeg_bin_path)
 
     COUNTER = 0
 
@@ -562,7 +577,7 @@ if __name__ == "__main__":
                     orchestrator.log(
                         config_file=config_file,
                         module_name=MODULE_NAME,
-                        message=f"QC'd {COUNTER} audio journals.",
+                        message=f"QC'd {COUNTER} interview audio files across all studies.",
                     )
                     COUNTER = 0
 
@@ -625,46 +640,52 @@ if __name__ == "__main__":
             interview_type=interview_type,
         )
 
-        logger.info(
-            f"Converting {audio_path} to {pending_wav_file_path}",
-        )
-        with Timer() as timer:
-            ffmpeg.convert_audio(source=audio_path, target=pending_wav_file_path)
-
-        wav_conversion = WavConversion(
-            wc_source_path=audio_path,
-            wc_destination_path=pending_wav_file_path,
-            wc_duration_s=timer.duration,  # type: ignore
-        )
-
-        # QC the audio file
-        logger.info(f"Starting QC for {interview_name}")
-        with Timer() as timer:
-            passed, metrics, fails = qc_audio_file(file_path=pending_wav_file_path)
-        if passed:
+        try:
             logger.info(
-                f"Audio QC passed for {interview_name}",
-                extra={"markup": True},
+                f"Converting {audio_path} to {pending_wav_file_path}",
             )
-        else:
-            logger.warning(
-                f"Audio QC failed for {interview_name}: {fails}",
+            with Timer() as timer:
+                ffmpeg.convert_audio(source=audio_path, target=pending_wav_file_path)
+
+            wav_conversion = WavConversion(
+                wc_source_path=audio_path,
+                wc_destination_path=pending_wav_file_path,
+                wc_duration_s=timer.duration,  # type: ignore
+            )
+
+            # QC the audio file
+            logger.info(f"Starting QC for {interview_name}")
+            with Timer() as timer:
+                passed, metrics, fails = qc_audio_file(file_path=pending_wav_file_path)
+            if passed:
+                logger.info(
+                    f"Audio QC passed for {interview_name}",
+                    extra={"markup": True},
+                )
+            else:
+                logger.warning(
+                    f"Audio QC failed for {interview_name}: {fails}",
+                    extra={"markup": True},
+                )
+
+            wav_conversion = handle_post_qc(wav_conversion=wav_conversion, qc_pass=passed)
+
+            # Log the QC results
+            log_qc_results(
+                source_path=wav_conversion.wc_destination_path,
+                passed=passed,
+                metrics=metrics,
+                fails=fails,
+                wav_conversion=wav_conversion,
+                config_file=config_file,
+                qc_duration_s=int(timer.duration),  # type: ignore
+            )
+            logger.info(
+                f"Logged QC results for {interview_name}",
                 extra={"markup": True},
             )
 
-        wav_conversion = handle_post_qc(wav_conversion=wav_conversion, qc_pass=passed)
+        except Exception as e:
+            logger.info(f"Failed processing {audio_path}: {e}")
+            skipped_files.append(audio_path)
 
-        # Log the QC results
-        log_qc_results(
-            source_path=wav_conversion.wc_destination_path,
-            passed=passed,
-            metrics=metrics,
-            fails=fails,
-            wav_conversion=wav_conversion,
-            config_file=config_file,
-            qc_duration_s=int(timer.duration),  # type: ignore
-        )
-        logger.info(
-            f"Logged QC results for {interview_name}",
-            extra={"markup": True},
-        )

@@ -202,6 +202,10 @@ def convert_audio(
         None
     """
     global FFMPEG_BIN_PATH  # pylint: disable=global-variable-not-assigned
+
+    def on_convert_failed():
+        raise RuntimeError("Conversion Failed")
+
     cli_command_array = [
         FFMPEG_BIN_PATH,
         "-y",  # overwrite output file if it exists
@@ -225,7 +229,7 @@ def convert_audio(
             f"Converting audio ({source_extension} -> {target_extension})...",
             total=None,
         )
-        cli.execute_commands(command_array=cli_command_array)
+        cli.execute_commands(command_array=cli_command_array, on_fail=on_convert_failed)
         progress.remove_task(task)
         logger.info(
             f"[green]Converted audio ({source_extension} -> {target_extension})",

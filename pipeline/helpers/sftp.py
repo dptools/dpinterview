@@ -123,4 +123,15 @@ def sftp_delete_file(
         remote_path (Path): The path to the file on the remote server.
     """
     logger.info(f"Deleting [remote] {remote_path}")
-    sftp.remove(str(remote_path))
+    try:
+        sftp.remove(str(remote_path))
+    except IOError:
+        # needs no deleting, so only re-raise if it still exists.
+        try:
+            sftp.stat(str(remote_path))
+        except FileNotFoundError:
+            logger.warning(
+                f"[remote] {remote_path} does not exist; nothing to delete."
+            )
+            return
+        raise

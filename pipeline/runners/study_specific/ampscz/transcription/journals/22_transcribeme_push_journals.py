@@ -57,6 +57,17 @@ study_language_map: Dict[str, str] = {
     "PronetPV": "ITALIAN",
     "PronetSH": "MANDARIN",  # Shanghai
     "PronetSL": "KOREAN",  # Seoul
+
+    "PrescientBM": "ENGLISH",
+    "PrescientCG": "GERMAN",
+    "PrescientCP": "DANISH",
+    "PrescientGW": "KOREAN",
+    "PrescientHK": "CANTONESE",
+    "PrescientJE": "GERMAN",
+    "PrescientLS": "FRENCH",
+    "PrescientME": "ENGLISH",
+    "PrescientSG": "ENGLISH",
+    "PrescientST": "SPANISH"
 }
 
 
@@ -175,7 +186,9 @@ def construct_sftp_upload_path(journal_path: Path, source_language: str, study_n
 
     file_name = file_name.replace("-", "_")
 
-    sftp_upload_path = f"/{study_name}/audio/{file_name}"
+    # Without a study root (e.g. Prescient), files go to /audio on the SFTP server
+    study_root = f"/{study_name}" if study_name else ""
+    sftp_upload_path = f"{study_root}/audio/{file_name}"
     return sftp_upload_path
 
 
@@ -213,7 +226,7 @@ if __name__ == "__main__":
 
     COUNTER = 0
 
-    logger.info("Starting transcribeme_push_journals loop...", extra={"markup": True})
+    logger.info("Starting transcribeme_push_journals loop...")
     study_id = studies[0]
     logger.info(f"Using study: {study_id}")
 
@@ -242,7 +255,7 @@ if __name__ == "__main__":
                 sys.exit(0)
             else:
                 study_id = studies[studies.index(study_id) + 1]
-                logger.info(f"Switching to study: {study_id}", extra={"markup": True})
+                logger.info(f"Switching to study: {study_id}")
                 continue
 
         COUNTER += 1
@@ -252,8 +265,7 @@ if __name__ == "__main__":
         )
         source_language = study_language_map.get(study_id, "ENGLISH")
         logger.info(
-            f"Handling Journal: {journal_path} [{source_language}]",
-            extra={"markup": True},
+            f"Handling Journal: {journal_path} [{source_language}]"
         )
 
         subject_journals_root = get_subject_journals_root(
@@ -272,7 +284,7 @@ if __name__ == "__main__":
         sftp_upload_path = construct_sftp_upload_path(
             journal_path=journal_path,
             source_language=source_language,
-            study_name=config_params['study_root_name']
+            study_name=config_params.get("study_root_name", "")
         )
 
         sftp_credentials = sftp.get_sftp_credentials(

@@ -111,7 +111,7 @@ def transcripts_to_models(
                 audio_jounal_name = get_diary_name_from_transcript(
                     transcript_filename=filename
                 )
-            except IndexError as e:
+            except (ValueError, IndexError) as e:
                 logger.error(f"Error processing transcript {filename}: {e}")
                 logger.error("Skipping.")
                 db.record_failure(

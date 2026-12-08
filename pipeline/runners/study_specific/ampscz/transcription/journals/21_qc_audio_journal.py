@@ -105,6 +105,17 @@ def qc_audio_file(
     n_samples = len(y_mono)
     duration = n_samples / sr
 
+    # Guard against empty/invalid audio payloads (e.g., a converted WAV with no samples).
+    if sr <= 0 or n_samples == 0:
+        metrics: Dict[str, Any] = {
+            "sample_rate": sr,
+            "channels": n_channels,
+            "duration_seconds": duration,
+            "n_samples": n_samples,
+        }
+        fails: Dict[str, bool] = {"empty_audio": True}
+        return False, metrics, fails
+
     # 2) Level metrics
     overall_rms = float(np.sqrt(np.mean(y_mono**2)))
     peak_amplitude = float(np.max(np.abs(y_mono)))
@@ -430,6 +441,11 @@ if __name__ == "__main__":
         "PronetIR",
         "PronetSI",
     ]
+
+    ffmpeg_params = utils.config(config_file, section="ffmpeg")
+    ffmpeg_bin_path = ffmpeg_params.get("ffmpeg_bin_path", None)
+    if ffmpeg_bin_path:
+        ffmpeg.set_ffmpeg_bin_path(ffmpeg_bin_path)
 
     COUNTER = 0
 
