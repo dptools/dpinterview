@@ -30,8 +30,8 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    CREATE ROLE dpinterview_prod_ro LOGIN PASSWORD '...';
    GRANT CONNECT ON DATABASE <prod_db> TO dpinterview_prod_ro;
    \c <prod_db>
-   GRANT USAGE ON SCHEMA public TO dpinterview_prod_ro;
-   GRANT SELECT ON ALL TABLES IN SCHEMA public TO dpinterview_prod_ro;
+   GRANT USAGE ON SCHEMA public, pipeline_ledger TO dpinterview_prod_ro;
+   GRANT SELECT ON ALL TABLES IN SCHEMA public, pipeline_ledger TO dpinterview_prod_ro;
    ```
 
    Copy prod's schema rather than running `init_db`, which does not create the `transcribeme`

@@ -80,7 +80,7 @@ WHERE e.expected_interview_date <= CURRENT_DATE
     )
 UNION
 SELECT DISTINCT pf_study_id, pf_subject_id
-FROM public.pipeline_failures
+FROM pipeline_ledger.pipeline_failures
 WHERE pf_resolved IS FALSE
     AND pf_subject_id IS NOT NULL
     AND pf_error_code IN ('datetime_parse', 'loose_file')
