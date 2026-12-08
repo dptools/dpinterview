@@ -53,9 +53,8 @@ SAMPLE_FRACTION = 0.10
 MANIFEST_NAME = "dev_root_manifest.json"
 PROD_READONLY_DB = "postgresql_prod_readonly"
 
-# Subjects with an unresolved runsheet/interview mismatch. Mirrors the dashboard's
-# missing-runsheet and missing routes (dpinterview-web/src/app/api/v1/issues/unresolved/)
-# and its RUNSHEET_MATCH_ERROR_CODES.
+# Adapted from dpinterview-web's missing-runsheet/missing issue routes, without the manual_qc
+# exclusion (dev has no manual_qc rows) and with expected interviews bounded to past dates.
 PROBLEM_SUBJECTS_QUERY = """
 SELECT DISTINCT i.study_id, i.subject_id
 FROM public.interviews i
@@ -244,15 +243,18 @@ def copy_sample(
     shutil.copy2(source_root / data_dictionary, stub_root / data_dictionary)
 
 
-def write_manifest(stub_root: Path, subjects: List[SampledSubject]) -> None:
+def write_manifest(stub_root: Path, subjects: List[SampledSubject], complete: bool) -> None:
     """
     Records what the stub root holds; its presence also authorizes the next rebuild.
 
     Args:
         stub_root (Path): The dev data root.
         subjects (List[SampledSubject]): The subjects copied into it.
+        complete (bool): False while copying, so a failed build stays rebuildable.
     """
+    stub_root.mkdir(parents=True, exist_ok=True)
     manifest = {
+        "complete": complete,
         "built_at": datetime.now().isoformat(timespec="seconds"),
         "sample_fraction": SAMPLE_FRACTION,
         "subjects": subjects,
@@ -295,11 +297,12 @@ if __name__ == "__main__":
     logger.info(f"Selected {len(subjects)} subjects ({n_problem} with problems).")
 
     clear_stub_root(stub_root=stub_root)
+    write_manifest(stub_root=stub_root, subjects=subjects, complete=False)
     copy_sample(
         source_root=source_root,
         stub_root=stub_root,
         rosters=rosters,
         subjects=subjects,
     )
-    write_manifest(stub_root=stub_root, subjects=subjects)
+    write_manifest(stub_root=stub_root, subjects=subjects, complete=True)
     logger.info(f"Built stub root at {stub_root}")
