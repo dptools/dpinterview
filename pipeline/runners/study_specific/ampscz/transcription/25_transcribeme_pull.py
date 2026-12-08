@@ -27,7 +27,7 @@ import argparse
 import logging
 import time
 from datetime import datetime
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import paramiko
 from rich.logging import RichHandler
@@ -114,6 +114,19 @@ def get_pending_downloads_local(
     return pending_downloads
 
 
+def get_transcribeme_output_root(config_params: Dict[str, str]) -> Path:
+    """
+    Returns the TranscribeMe SFTP output directory.
+
+    Uses '/<study_root_name>/output' when 'study_root_name' is set in the
+    [general] config section (e.g. ProNET), otherwise '/output'.
+    """
+    study_root_name = config_params.get("study_root_name")
+    if study_root_name:
+        return Path(f"/{study_root_name}/output")
+    return Path("/output")
+
+
 def get_files_awaiting_download(config_file: Path) -> List[Path]:
     """
     Get the list of files awaiting download from the SFTP server.
@@ -150,7 +163,7 @@ def get_files_awaiting_download(config_file: Path) -> List[Path]:
         )
 
         with ssh.open_sftp() as sftp_client:
-            sftp_client.chdir(f"{config_params['study_root_name']}/output")
+            sftp_client.chdir(str(get_transcribeme_output_root(config_params)))
 
             # List all files in the directory
             files = sftp_client.listdir()
@@ -272,7 +285,7 @@ if __name__ == "__main__":
             transcript_file_name = (  # pylint: disable=invalid-name
                 f"{sftp_upload_path.stem}.txt"
             )
-            transcribeme_output_root = Path(f"/{config_params['study_root_name']}/output")
+            transcribeme_output_root = get_transcribeme_output_root(config_params)
             transcript_path = transcribeme_output_root / transcript_file_name
 
             study_name = transcript_file_name.split("_", maxsplit=1)[0]
