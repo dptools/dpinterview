@@ -42,7 +42,7 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    done
    ```
 
-2. **Key file.** `~/.keys/db_creds.ini`, as in prod, with `[postgresql]` pointing at
+2. **Key file.** `~/.keys/db_creds_dev.ini`, laid out like prod's, with `[postgresql]` pointing at
    `<prod_db>_dev`, `[openface_db]` at `openface_db_dev`, and `[postgresql_prod_readonly]` at
    `<prod_db>`, all as `pipeline_dev`. Each section has `host`, `port`, `database`, `user`, `password`.
 
