@@ -64,6 +64,9 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    The audio QC override is not copied: it lives on `transcribeme.audio_qc` rows the dev
    pipeline creates itself.
 
+   The real tree is readable only by root, so the script reruns itself under `sudo` and gives
+   the stub back to the owner of `config.ini` when it finishes.
+
    ```bash
    python pipeline/scripts/build_dev_root.py
    ```

@@ -29,6 +29,7 @@ import hashlib
 import io
 import json
 import logging
+import os
 import shutil
 import subprocess
 from datetime import datetime
@@ -104,6 +105,30 @@ class SampledSubject(TypedDict):
     study_id: str
     subject_id: str
     reason: str
+
+
+def rerun_as_root() -> None:
+    """
+    Re-executes this script under sudo if not already root, since the real tree is root-only.
+    """
+    if os.geteuid() != 0:
+        script = str(Path(__file__).resolve())
+        os.execvp("sudo", ["sudo", sys.executable, script, *sys.argv[1:]])
+
+
+def return_ownership(stub_root: Path, owner_of: Path) -> None:
+    """
+    Gives every file under the stub root to the owner of `owner_of`, undoing root's copies.
+
+    Args:
+        stub_root (Path): The dev stub root.
+        owner_of (Path): A file owned by the dev user (the config file).
+    """
+    owner = owner_of.stat()
+    for dirpath, dirnames, filenames in os.walk(stub_root):
+        for name in [*dirnames, *filenames]:
+            os.lchown(Path(dirpath, name), owner.st_uid, owner.st_gid)
+    os.lchown(stub_root, owner.st_uid, owner.st_gid)
 
 
 def check_roots_are_separate(source_root: Path, stub_root: Path) -> None:
@@ -339,6 +364,7 @@ if __name__ == "__main__":
         "-c", "--config", type=str, help="Path to the config file.", required=False
     )
     args = parser.parse_args()
+    rerun_as_root()
 
     if args.config:
         config_file = Path(args.config).resolve()
@@ -365,14 +391,18 @@ if __name__ == "__main__":
     logger.info(f"Selected {len(subjects)} subjects ({n_problem} with problems).")
 
     check_stub_is_ours(stub_root=stub_root)
-    write_manifest(stub_root=stub_root, subjects=subjects, complete=False)
-    prune_departed_subjects(stub_root=stub_root, subjects=subjects)
-    sync_sample(
-        source_root=source_root,
-        stub_root=stub_root,
-        rosters=rosters,
-        subjects=subjects,
-    )
-    copy_resolution_tables(config_file=config_file)
-    write_manifest(stub_root=stub_root, subjects=subjects, complete=True)
+    try:
+        write_manifest(stub_root=stub_root, subjects=subjects, complete=False)
+        prune_departed_subjects(stub_root=stub_root, subjects=subjects)
+        sync_sample(
+            source_root=source_root,
+            stub_root=stub_root,
+            rosters=rosters,
+            subjects=subjects,
+        )
+        copy_resolution_tables(config_file=config_file)
+        write_manifest(stub_root=stub_root, subjects=subjects, complete=True)
+    finally:
+        if stub_root.exists():
+            return_ownership(stub_root=stub_root, owner_of=config_file)
     logger.info(f"Synced stub root at {stub_root}")
