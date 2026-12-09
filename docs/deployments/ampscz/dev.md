@@ -56,6 +56,9 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    mkdir -p ~/dev/tmp ~/dev/audio_processing_input ~/dev/audio_processing_output data/logs
    ```
 
+   For OpenFace, install Apptainer into `~/apptainer` with its `tools/install-unprivileged.sh`
+   (no conda needed), and copy prod's image to `~/feature-extraction.sif` with `sudo`.
+
 4. **Stub root.** Rerun to refresh the sample: only new or changed `raw/` files are copied,
    subjects that left the sample lose their `raw/` copy, and dev's own outputs are kept. For a
    full reset, delete the stub directory first. It refuses to touch a stub it did not create.
