@@ -8,8 +8,7 @@ database, so pipeline changes can be dry-run without touching the scheduled prod
 - **No real paths in the dev config.** `enforce_real=True` returns `[general] data_root`, which
   in dev is the stub. The real tree appears only as `[dev_root] source_root`, read only by
   `pipeline/scripts/build_dev_root.py`.
-- **A dev Postgres role** that owns `dpinterview_dev`, plus a separate read-only role on prod
-  used only to select the sample.
+- **A dev Postgres role** that owns the `_dev` databases and can only read prod.
 - **Drop guard.** `init_db` and `init_dist_table` refuse to run unless the connected database
   name ends in `_dev` (`db.assert_dev_database`).
 - **Separate clone, separate config.** The default config is `<clone>/config.ini`, resolved from
@@ -21,30 +20,31 @@ vendor side, the acoustic pipeline, or full-corpus scale.
 
 ## Setup
 
-1. **Database** (as a Postgres admin; `<prod_db>` is the prod database name):
+1. **Databases.** A Postgres admin creates one dev role that can read everything (prod included)
+   and create databases (Postgres 14+):
 
    ```sql
-   CREATE ROLE dpinterview_dev LOGIN PASSWORD '...';
-   CREATE DATABASE dpinterview_dev OWNER dpinterview_dev;
-
-   CREATE ROLE dpinterview_prod_ro LOGIN PASSWORD '...';
-   GRANT CONNECT ON DATABASE <prod_db> TO dpinterview_prod_ro;
-   \c <prod_db>
-   GRANT USAGE ON SCHEMA public, pipeline_ledger TO dpinterview_prod_ro;
-   GRANT SELECT ON ALL TABLES IN SCHEMA public, pipeline_ledger TO dpinterview_prod_ro;
+   CREATE ROLE pipeline_dev LOGIN CREATEDB PASSWORD '<temporary>';
+   GRANT pg_read_all_data TO pipeline_dev;
+   GRANT CONNECT ON DATABASE <prod_db> TO pipeline_dev;
    ```
 
-   Copy prod's schema rather than running `init_db`, which does not create the `transcribeme`
-   tables:
+   As `pipeline_dev` (change the password with `\password` first), create a `_dev` twin of the
+   main and OpenFace databases and copy each one's schema from prod. `init_db` is not used: it
+   does not create the `transcribeme` tables.
 
    ```bash
-   pg_dump --schema-only --no-owner --no-privileges -d <prod_db> \
-     | psql -U dpinterview_dev -d dpinterview_dev
+   for db in <prod_db> openface_db; do
+     psql -U pipeline_dev -d postgres -c "CREATE DATABASE ${db}_dev;"
+     pg_dump -U pipeline_dev -d "$db" --schema-only --no-owner --no-privileges -f "$db.sql"
+     sed -i '/transaction_timeout/d' "$db.sql"   # set by pg_dump 17+, unknown to older servers
+     psql -U pipeline_dev -d "${db}_dev" -v ON_ERROR_STOP=1 -f "$db.sql"
+   done
    ```
 
-2. **Key file.** `~/.keys/db_creds.ini`, as in prod, with `[postgresql]` and `[openface_db]`
-   sections pointing at `dpinterview_dev` and a `[postgresql_prod_readonly]` section pointing at
-   the prod database. Each section has `host`, `port`, `database`, `user`, `password`.
+2. **Key file.** `~/.keys/db_creds.ini`, as in prod, with `[postgresql]` pointing at
+   `<prod_db>_dev`, `[openface_db]` at `openface_db_dev`, and `[postgresql_prod_readonly]` at
+   `<prod_db>`, all as `pipeline_dev`. Each section has `host`, `port`, `database`, `user`, `password`.
 
 3. **Clone.** The directory must be named `dpinterview`: every script locates its imports by
    walking up to a parent of that name.
@@ -74,4 +74,4 @@ vendor side, the acoustic pipeline, or full-corpus scale.
 5. **Run** crawlers and runners from the clone without `-c`; each logs the config it used.
 
 6. **Dashboard.** Run a second `dpinterview-web` from its dev branch with
-   `PG_database=dpinterview_dev`, on its own port (`npx next start -p 3001`).
+   `PG_database=<prod_db>_dev`, on its own port (`npx next start -p 3001`).
