@@ -59,6 +59,18 @@ SAMPLE_FRACTION = 0.10
 MANIFEST_NAME = "dev_root_manifest.json"
 PROD_READONLY_DB = "postgresql_prod_readonly"
 
+# The parts of raw/<subject> the AMPSCZ crawlers read, as rsync filter rules; all else is skipped.
+RAW_INPUT_FILTERS = [
+    "--include=/interviews/",
+    "--include=/interviews/**",
+    "--include=/surveys/",
+    "--include=/surveys/*.Pronet.json",  # runsheets: [crawler] form_data_study_pattern
+    "--include=/phone/",
+    "--include=/phone/*_sound_*.mp3",  # audio journals and their date JSONs
+    "--include=/phone/*.json",
+    "--exclude=*",
+]
+
 # Staff-entered resolutions the pipeline can't regenerate, as (table, serial id column).
 RESOLUTION_TABLES = [
     ("public.manual_qc", None),
@@ -261,7 +273,7 @@ def sync_sample(
     subjects: List[SampledSubject],
 ) -> None:
     """
-    Mirrors each sampled subject's raw/ tree and writes rosters filtered to the sample.
+    Mirrors each sampled subject's raw/ pipeline inputs and writes rosters filtered to the sample.
 
     Args:
         source_root (Path): The real PHOENIX root.
@@ -289,6 +301,9 @@ def sync_sample(
                         "rsync",
                         "-a",
                         "--delete",
+                        "--delete-excluded",
+                        "--prune-empty-dirs",
+                        *RAW_INPUT_FILTERS,
                         f"{source_root / relative}/",
                         f"{stub_root / relative}/",
                     ],

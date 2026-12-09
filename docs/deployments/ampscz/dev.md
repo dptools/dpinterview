@@ -60,13 +60,15 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    (no conda needed), and copy prod's image to `~/feature-extraction.sif` with `sudo`.
 
 4. **Stub root.** `--fraction` sets the share of subjects sampled (default 0.10). Membership
-   comes from a hash of the subject ID, so raising it only adds subjects. Rerun to refresh the sample: only new or changed `raw/` files are copied,
+   comes from a hash of the subject ID, so raising it only adds subjects. Only the pipeline's
+   inputs under `raw/` are copied (`interviews/`, runsheet surveys, audio journals; see
+   `RAW_INPUT_FILTERS`). Rerun to refresh the sample: only new or changed files are copied,
    subjects that left the sample lose their `raw/` copy, and dev's own outputs are kept. For a
    full reset, delete the stub directory first. It refuses to touch a stub it did not create.
-   Each run also replaces dev's `manual_qc`, `dashboard_actions` and `datetime_overrides`
-   with prod's current rows, so entries made through the dev dashboard do not survive a rerun.
-   The audio QC override is not copied: it lives on `transcribeme.audio_qc` rows the dev
-   pipeline creates itself.
+   Each run also replaces dev's `manual_qc`, `dashboard_actions` and `datetime_overrides` with
+   prod's current rows, so entries made through the dev dashboard do not survive a rerun. The
+   audio QC override is not copied: it lives on `transcribeme.audio_qc` rows the dev pipeline
+   creates itself.
 
    The real tree is readable only by root, so the script reruns itself under `sudo` and gives
    the stub back to the owner of `config.ini` when it finishes.
