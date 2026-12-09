@@ -20,17 +20,12 @@ logger = logging.getLogger(__name__)
 
 def get_repo_root() -> str:
     """
-    Returns the root directory of the Git checkout containing this module.
+    Returns the root directory of the checkout containing this module.
 
-    Resolved from this file's location rather than the working directory, so a script
-    run from one clone never picks up another clone's config.ini.
+    Resolved from this file's location rather than the working directory or git, so a script
+    run from one clone never picks up another clone's config.ini, and runs as any user.
     """
-    repo_root = subprocess.check_output(
-        ["git", "rev-parse", "--show-toplevel"],
-        cwd=Path(__file__).resolve().parent,
-    )
-    repo_root = repo_root.decode("utf-8").strip()
-    return repo_root
+    return str(Path(__file__).resolve().parents[2])
 
 
 def get_repo_root_from_config(config_file: Path) -> str:
