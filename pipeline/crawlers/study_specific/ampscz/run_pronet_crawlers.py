@@ -93,7 +93,7 @@ if __name__ == "__main__":
         description="Run the ProNET AMPSCZ crawlers in sequence.",
     )
     parser.add_argument(
-        "-c", "--config", type=str, help="Path to the config file.", required=False, default='pronet.ampscz.config.ini'
+        "-c", "--config", type=str, help="Path to the config file.", required=False
     )
 
     args = parser.parse_args()
