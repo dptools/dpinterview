@@ -42,9 +42,9 @@ vendor side, the acoustic pipeline, or full-corpus scale.
      | psql -U dpinterview_dev -d dpinterview_dev
    ```
 
-2. **Key files.** `~/.keys/db_creds_dev.ini` holds `[postgresql]` and `[openface_db]` sections
-   for the dev role; `~/.keys/db_creds_prod_readonly.ini` holds `[postgresql_prod_readonly]` for
-   the read-only role. Each section has `host`, `port`, `database`, `user`, `password`.
+2. **Key file.** `~/.keys/db_creds.ini`, as in prod, with `[postgresql]` and `[openface_db]`
+   sections pointing at `dpinterview_dev` and a `[postgresql_prod_readonly]` section pointing at
+   the prod database. Each section has `host`, `port`, `database`, `user`, `password`.
 
 3. **Clone.** The directory must be named `dpinterview`: every script locates its imports by
    walking up to a parent of that name.
