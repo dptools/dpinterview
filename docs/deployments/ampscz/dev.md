@@ -59,7 +59,8 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    For OpenFace, install Apptainer into `~/apptainer` with its `tools/install-unprivileged.sh`
    (no conda needed), and copy prod's image to `~/feature-extraction.sif` with `sudo`.
 
-4. **Stub root.** Rerun to refresh the sample: only new or changed `raw/` files are copied,
+4. **Stub root.** `--fraction` sets the share of subjects sampled (default 0.10). Membership
+   comes from a hash of the subject ID, so raising it only adds subjects. Rerun to refresh the sample: only new or changed `raw/` files are copied,
    subjects that left the sample lose their `raw/` copy, and dev's own outputs are kept. For a
    full reset, delete the stub directory first. It refuses to touch a stub it did not create.
    Each run also replaces dev's `manual_qc`, `dashboard_actions` and `datetime_overrides`

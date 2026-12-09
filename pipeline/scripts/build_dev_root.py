@@ -2,8 +2,9 @@
 """
 Syncs the dev stub data root: a mirrored sample of subjects from the real PHOENIX tree.
 
-Samples every subject with an unmatched runsheet or interview, plus a stable ~10% of the
-rest, and mirrors only their raw/ inputs (changed files only); dev's own outputs are kept.
+Samples a stable fraction (default 10%) of rostered subjects, labelling those with an unmatched
+runsheet or interview, and mirrors only their raw/ inputs (changed files only); dev's own outputs
+are kept. Raising the fraction adds subjects to the existing sample.
 Also refreshes staff-entered resolutions (manual QC, overrides) from prod.
 """
 
@@ -201,29 +202,31 @@ def read_study_roster(source_root: Path, study_id: str) -> pd.DataFrame:
     return pd.read_csv(metadata_path)
 
 
-def is_in_stable_sample(subject_id: str) -> bool:
+def is_in_stable_sample(subject_id: str, fraction: float) -> bool:
     """
     Decides sample membership from a hash of the subject ID, so it holds across runs.
 
     Args:
         subject_id (str): The subject to test.
+        fraction (float): The share of subjects to keep, from 0 to 1.
 
     Returns:
-        bool: True if the subject falls in the SAMPLE_FRACTION sample.
+        bool: True if the subject falls in the sample.
     """
     digest = hashlib.sha256(subject_id.encode("utf-8")).hexdigest()
-    return int(digest[:8], 16) / 0xFFFFFFFF < SAMPLE_FRACTION
+    return int(digest[:8], 16) / 0xFFFFFFFF < fraction
 
 
 def select_subjects(
-    config_file: Path, rosters: Dict[str, pd.DataFrame]
+    config_file: Path, rosters: Dict[str, pd.DataFrame], fraction: float
 ) -> List[SampledSubject]:
     """
-    Selects every problem subject plus the stable sample of all other rostered subjects.
+    Selects the stable sample of rostered subjects, labelling those with problems in prod.
 
     Args:
         config_file (Path): The dev config file (for the read-only prod connection).
         rosters (Dict[str, pd.DataFrame]): Each study's metadata, keyed by study ID.
+        fraction (float): The share of subjects to keep, from 0 to 1.
 
     Returns:
         List[SampledSubject]: The chosen subjects, sorted by study then subject.
@@ -238,17 +241,15 @@ def select_subjects(
     }
 
     sampled: List[SampledSubject] = [
-        {"study_id": study_id, "subject_id": subject_id, "reason": "problem"}
-        for study_id, subject_id in problem_keys
+        {
+            "study_id": study_id,
+            "subject_id": subject_id,
+            "reason": "problem" if (study_id, subject_id) in problem_keys else "sample",
+        }
+        for study_id, roster in rosters.items()
+        for subject_id in roster["Subject ID"].astype(str)
+        if is_in_stable_sample(subject_id=subject_id, fraction=fraction)
     ]
-    for study_id, roster in rosters.items():
-        for subject_id in roster["Subject ID"].astype(str):
-            if (study_id, subject_id) in problem_keys:
-                continue
-            if is_in_stable_sample(subject_id):
-                sampled.append(
-                    {"study_id": study_id, "subject_id": subject_id, "reason": "sample"}
-                )
 
     return sorted(sampled, key=lambda s: (s["study_id"], s["subject_id"]))
 
@@ -336,20 +337,23 @@ def copy_resolution_tables(config_file: Path) -> None:
         dev_conn.close()
 
 
-def write_manifest(stub_root: Path, subjects: List[SampledSubject], complete: bool) -> None:
+def write_manifest(
+    stub_root: Path, subjects: List[SampledSubject], fraction: float, complete: bool
+) -> None:
     """
     Records what the stub root holds; its presence also authorizes the next sync.
 
     Args:
         stub_root (Path): The dev data root.
         subjects (List[SampledSubject]): The subjects copied into it.
+        fraction (float): The share of subjects sampled.
         complete (bool): False while syncing, so an interrupted run is visible.
     """
     stub_root.mkdir(parents=True, exist_ok=True)
     manifest = {
         "complete": complete,
         "synced_at": datetime.now().isoformat(timespec="seconds"),
-        "sample_fraction": SAMPLE_FRACTION,
+        "sample_fraction": fraction,
         "subjects": subjects,
     }
     with open(stub_root / MANIFEST_NAME, "w", encoding="utf-8") as f:
@@ -362,6 +366,12 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "-c", "--config", type=str, help="Path to the config file.", required=False
+    )
+    parser.add_argument(
+        "--fraction",
+        type=float,
+        default=SAMPLE_FRACTION,
+        help=f"Share of subjects to sample (default {SAMPLE_FRACTION}).",
     )
     args = parser.parse_args()
     rerun_as_root()
@@ -386,13 +396,20 @@ if __name__ == "__main__":
         study_id: read_study_roster(source_root=source_root, study_id=study_id)
         for study_id in studies
     }
-    subjects = select_subjects(config_file=config_file, rosters=rosters)
+    subjects = select_subjects(
+        config_file=config_file, rosters=rosters, fraction=args.fraction
+    )
     n_problem = sum(s["reason"] == "problem" for s in subjects)
     logger.info(f"Selected {len(subjects)} subjects ({n_problem} with problems).")
 
     check_stub_is_ours(stub_root=stub_root)
     try:
-        write_manifest(stub_root=stub_root, subjects=subjects, complete=False)
+        write_manifest(
+            stub_root=stub_root,
+            subjects=subjects,
+            fraction=args.fraction,
+            complete=False,
+        )
         prune_departed_subjects(stub_root=stub_root, subjects=subjects)
         sync_sample(
             source_root=source_root,
@@ -401,7 +418,12 @@ if __name__ == "__main__":
             subjects=subjects,
         )
         copy_resolution_tables(config_file=config_file)
-        write_manifest(stub_root=stub_root, subjects=subjects, complete=True)
+        write_manifest(
+            stub_root=stub_root,
+            subjects=subjects,
+            fraction=args.fraction,
+            complete=True,
+        )
     finally:
         if stub_root.exists():
             return_ownership(stub_root=stub_root, owner_of=config_file)
