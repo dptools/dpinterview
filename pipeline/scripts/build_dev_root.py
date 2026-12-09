@@ -129,19 +129,21 @@ def rerun_as_root() -> None:
         os.execvp("sudo", ["sudo", sys.executable, script, *sys.argv[1:]])
 
 
-def return_ownership(stub_root: Path, owner_of: Path) -> None:
+def return_ownership(stub_root: Path, created_parents: List[Path], owner_of: Path) -> None:
     """
-    Gives every file under the stub root to the owner of `owner_of`, undoing root's copies.
+    Gives the stub root, everything under it, and any parents this run created to the dev user.
 
     Args:
         stub_root (Path): The dev stub root.
+        created_parents (List[Path]): Ancestors of the stub root that did not exist before the run.
         owner_of (Path): A file owned by the dev user (the config file).
     """
     owner = owner_of.stat()
     for dirpath, dirnames, filenames in os.walk(stub_root):
         for name in [*dirnames, *filenames]:
             os.lchown(Path(dirpath, name), owner.st_uid, owner.st_gid)
-    os.lchown(stub_root, owner.st_uid, owner.st_gid)
+    for path in [stub_root, *created_parents]:
+        os.lchown(path, owner.st_uid, owner.st_gid)
 
 
 def check_roots_are_separate(source_root: Path, stub_root: Path) -> None:
@@ -418,6 +420,7 @@ if __name__ == "__main__":
     logger.info(f"Selected {len(subjects)} subjects ({n_problem} with problems).")
 
     check_stub_is_ours(stub_root=stub_root)
+    created_parents = [parent for parent in stub_root.parents if not parent.exists()]
     try:
         write_manifest(
             stub_root=stub_root,
@@ -441,5 +444,9 @@ if __name__ == "__main__":
         )
     finally:
         if stub_root.exists():
-            return_ownership(stub_root=stub_root, owner_of=config_file)
+            return_ownership(
+                stub_root=stub_root,
+                created_parents=created_parents,
+                owner_of=config_file,
+            )
     logger.info(f"Synced stub root at {stub_root}")
