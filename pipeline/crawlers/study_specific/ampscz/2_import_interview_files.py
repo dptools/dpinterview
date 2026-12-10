@@ -44,7 +44,7 @@ from pipeline.helpers.config import config
 from pipeline.models import datetime_overrides
 from pipeline.models.files import File
 from pipeline.models.interview_files import InterviewFile
-from pipeline.models.interview_parts import InterviewParts
+from pipeline.models.interview_parts import DatetimeSource, InterviewParts
 from pipeline.models.interviews import Interview, InterviewType
 
 MODULE_NAME = "import_interview_files"
@@ -611,6 +611,7 @@ def record_undated(
 def build_interview_part(
     interview_path: Path,
     actual_interview_datetime: datetime,
+    datetime_source: DatetimeSource,
     interview_type: InterviewType,
     study_id: str,
     subject_id: str,
@@ -622,6 +623,7 @@ def build_interview_part(
     Args:
         interview_path (Path): The raw interview file or directory.
         actual_interview_datetime (datetime): When the interview was recorded.
+        datetime_source (DatetimeSource): The step that dated it.
         interview_type (InterviewType): The interview type.
         study_id (str): The study ID.
         subject_id (str): The subject ID.
@@ -651,6 +653,7 @@ def build_interview_part(
         interview_day=interview_day,
         interview_part=1,
         interview_datetime=actual_interview_datetime,
+        interview_datetime_source=datetime_source,
     )
 
 
@@ -685,6 +688,7 @@ def match_name_dated_dirs(
         build_interview_part(
             interview_path=interview_dir,
             actual_interview_datetime=datetime.combine(name_date, time()),
+            datetime_source="name_date",
             interview_type=interview_type,
             study_id=study_id,
             subject_id=subject_id,
@@ -770,6 +774,7 @@ def date_undated_paths(
         part = build_interview_part(
             interview_path=undated.path,
             actual_interview_datetime=datetime.combine(metadata_date, time()),
+            datetime_source="metadata",
             interview_type=interview_type,
             study_id=study_id,
             subject_id=subject_id,
@@ -1019,6 +1024,7 @@ def fetch_interviews(
         for interview_dir in interview_dirs:
             name_date, name_time = parse_name_datetime(interview_dir.name)
 
+            datetime_source: DatetimeSource = "name"
             if name_date is not None and name_time is not None:
                 actual_interview_datetime = datetime.combine(name_date, name_time)
             else:
@@ -1027,6 +1033,7 @@ def fetch_interviews(
                 )
                 if override_datetime is not None:
                     actual_interview_datetime = override_datetime
+                    datetime_source = "staff_override"
                 elif name_date is not None:
                     # A dropped time marks a hand-renamed folder: matched to the runsheet below
                     name_dated_dirs.append((interview_dir, name_date))
@@ -1043,6 +1050,7 @@ def fetch_interviews(
                 build_interview_part(
                     interview_path=interview_dir,
                     actual_interview_datetime=actual_interview_datetime,
+                    datetime_source=datetime_source,
                     interview_type=interview_type,
                     study_id=study_id,
                     subject_id=subject_id,
@@ -1059,6 +1067,7 @@ def fetch_interviews(
 
         for wav_file in wav_files:
             interview_datetime_str = wav_file.stem  # YYYYMMDDHHMMSS
+            datetime_source = "name"
             try:
                 actual_interview_datetime = datetime.strptime(
                     interview_datetime_str, "%Y%m%d%H%M%S"
@@ -1075,11 +1084,13 @@ def fetch_interviews(
                 if override_datetime is None:
                     continue
                 actual_interview_datetime = override_datetime
+                datetime_source = "staff_override"
 
             interview_type_parts.append(
                 build_interview_part(
                     interview_path=wav_file,
                     actual_interview_datetime=actual_interview_datetime,
+                    datetime_source=datetime_source,
                     interview_type=interview_type,
                     study_id=study_id,
                     subject_id=subject_id,
@@ -1110,6 +1121,7 @@ def fetch_interviews(
                 build_interview_part(
                     interview_path=loose_file,
                     actual_interview_datetime=override_datetime,
+                    datetime_source="staff_override",
                     interview_type=interview_type,
                     study_id=study_id,
                     subject_id=subject_id,
