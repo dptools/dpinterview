@@ -437,6 +437,27 @@ def resolve_failure(
         )
 
 
+def assert_dev_database(config_file: Path, db: str = "postgresql") -> None:
+    """
+    Refuses destructive operations unless the connected database's name ends in '_dev'.
+
+    Args:
+        config_file (Path): The path to the configuration file.
+        db (str): The section of the configuration file to use.
+
+    Raises:
+        RuntimeError: If the connected database is not a dev database.
+    """
+    # Ask the live connection rather than trusting the configured name.
+    database_name = fetch_record(
+        config_file=config_file, query="SELECT current_database();", db=db
+    )
+    if database_name is None or not database_name.endswith("_dev"):
+        raise RuntimeError(
+            f"Refusing destructive operation on '{database_name}': only *_dev databases allowed."
+        )
+
+
 def get_db_connection(
     config_file: Path, db: str = "postgresql"
 ) -> sqlalchemy.engine.base.Engine:

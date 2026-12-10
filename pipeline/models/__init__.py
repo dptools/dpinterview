@@ -59,12 +59,14 @@ def init_db(config_file: Path):
     """
     Initializes the database.
 
-    WARNING: This will drop all tables and recreate them.
-    DO NOT RUN THIS IN PRODUCTION.
+    WARNING: This will drop all tables and recreate them. Refuses to run unless
+    the configured database is a *_dev database.
 
     Args:
         config_file (Path): Path to the config file.
     """
+    db.assert_dev_database(config_file=config_file)
+
     drop_queries_l: List[Union[str, List[str]]] = [
         PdfReport.drop_table_query(),
         FauRoleValidation.drop_table_query(),
