@@ -15,6 +15,20 @@ DATA_PATH = REPO_ROOT / "data"
 FAU_METRICS_PT_CACHE = DATA_PATH / "metrics_cache_subject.csv"
 FAU_METRICS_INT_CACHE = DATA_PATH / "metrics_cache_interviewer.csv"
 
+# ProNET AMPSCZ crawlers, in dependency order: subjects, then files, then form data,
+# then the expected interviews built from it
+PRONET_CRAWLERS_DIR = REPO_ROOT / "pipeline" / "crawlers" / "study_specific" / "ampscz"
+PRONET_CRAWLER_SCRIPTS = [
+    PRONET_CRAWLERS_DIR / "1_import_study_metadata.py",
+    PRONET_CRAWLERS_DIR / "2_import_interview_files.py",
+    PRONET_CRAWLERS_DIR / "3_import_transcripts.py",
+    PRONET_CRAWLERS_DIR / "4_import_audio_journals.py",
+    PRONET_CRAWLERS_DIR / "5_import_journal_transcripts.py",
+    PRONET_CRAWLERS_DIR / "6_import_data_dictionary.py",
+    PRONET_CRAWLERS_DIR / "pronet" / "7_import_form_data.py",
+    PRONET_CRAWLERS_DIR / "8_import_expected_interviews.py",
+]
+
 # Numbers
 NUM_FRAMES = 15
 
