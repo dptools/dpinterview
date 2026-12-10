@@ -5,7 +5,7 @@ Syncs the dev stub data root: a mirrored sample of subjects from the real PHOENI
 Samples a stable fraction (default 10%) of rostered subjects, labelling those with an unmatched
 runsheet or interview, and mirrors only their raw/ inputs (changed files only); dev's own outputs
 are kept. Raising the fraction adds subjects to the existing sample.
-Also refreshes staff-entered resolutions (manual QC, overrides) from prod.
+Also copies from prod the sampled subjects' form data (runsheets) and staff-entered resolutions.
 """
 
 import sys
@@ -33,8 +33,9 @@ import logging
 import os
 import shutil
 import subprocess
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Dict, List, Set, Tuple, TypedDict
+from typing import Dict, Iterator, List, Set, Tuple, TypedDict
 
 import pandas as pd
 import psycopg2
@@ -69,6 +70,14 @@ RAW_INPUT_FILTERS = [
     "--include=/phone/*_sound_*.mp3",  # audio journals and their date JSONs
     "--include=/phone/*.json",
     "--exclude=*",
+]
+
+# Sampled subjects' rows copied from prod, parents first, as (table, primary key columns).
+# Runsheet JSONs are in the real tree only some nights, so a daytime build rarely sees them.
+SAMPLE_TABLES = [
+    ("public.study", ["study_id"]),
+    ("public.subjects", ["study_id", "subject_id"]),
+    ("public.form_data", ["subject_id", "study_id", "form_name", "event_name"]),
 ]
 
 # Staff-entered resolutions the pipeline can't regenerate, as (table, serial id column).
@@ -322,6 +331,96 @@ def sync_sample(
     shutil.copy2(source_root / data_dictionary, stub_root / data_dictionary)
 
 
+@contextmanager
+def prod_and_dev_cursors(
+    config_file: Path,
+) -> Iterator[Tuple[psycopg2.extensions.cursor, psycopg2.extensions.cursor]]:
+    """
+    Opens the read-only prod and the dev connections, committing dev on success.
+
+    Args:
+        config_file (Path): The dev config file (read-only prod and dev connections).
+
+    Yields:
+        Tuple[cursor, cursor]: The prod and dev cursors.
+    """
+    db.assert_dev_database(config_file=config_file)
+    prod_conn = psycopg2.connect(**db.get_db_credentials(config_file, db=PROD_READONLY_DB))
+    dev_conn = psycopg2.connect(**db.get_db_credentials(config_file))
+    try:
+        with prod_conn.cursor() as prod_cur, dev_conn.cursor() as dev_cur:
+            yield prod_cur, dev_cur
+        dev_conn.commit()
+    finally:
+        prod_conn.close()
+        dev_conn.close()
+
+
+def table_columns(cursor: psycopg2.extensions.cursor, table: str) -> List[str]:
+    """
+    Lists a table's columns in order.
+
+    Args:
+        cursor (cursor): A cursor on the database holding the table.
+        table (str): The schema-qualified table name.
+
+    Returns:
+        List[str]: The column names.
+    """
+    schema, name = table.split(".")
+    cursor.execute(
+        "SELECT column_name FROM information_schema.columns"
+        " WHERE table_schema = %s AND table_name = %s ORDER BY ordinal_position",
+        (schema, name),
+    )
+    return [row[0] for row in cursor.fetchall()]
+
+
+def copy_sample_records(config_file: Path, subjects: List[SampledSubject]) -> None:
+    """
+    Upserts prod's SAMPLE_TABLES rows for the sampled subjects into dev.
+
+    Args:
+        config_file (Path): The dev config file (read-only prod and dev connections).
+        subjects (List[SampledSubject]): The sampled subjects.
+    """
+    pairs = tuple(sorted({(s["study_id"], s["subject_id"]) for s in subjects}))
+    if not pairs:
+        return
+    studies = tuple(sorted({study_id for study_id, _ in pairs}))
+
+    with prod_and_dev_cursors(config_file=config_file) as (prod_cur, dev_cur):
+        for table, key_columns in SAMPLE_TABLES:
+            columns = table_columns(cursor=dev_cur, table=table)
+            column_list = ", ".join(columns)
+            if "subject_id" in columns:
+                where = prod_cur.mogrify("(study_id, subject_id) IN %s", (pairs,))
+            else:
+                where = prod_cur.mogrify("study_id IN %s", (studies,))
+
+            buffer = io.StringIO()
+            prod_cur.copy_expert(
+                f"COPY (SELECT {column_list} FROM {table} WHERE {where.decode()}) TO STDOUT",
+                buffer,
+            )
+            buffer.seek(0)
+
+            updates = [c for c in columns if c not in key_columns]
+            on_conflict = (
+                "DO UPDATE SET " + ", ".join(f"{c} = EXCLUDED.{c}" for c in updates)
+                if updates
+                else "DO NOTHING"
+            )
+            dev_cur.execute(f"CREATE TEMP TABLE incoming (LIKE {table})")
+            dev_cur.copy_expert(f"COPY incoming ({column_list}) FROM STDIN", buffer)
+            dev_cur.execute(
+                f"INSERT INTO {table} ({column_list}) SELECT {column_list} FROM incoming"
+                f" ON CONFLICT ({', '.join(key_columns)}) {on_conflict}"
+            )
+            logger.info(f"Copied {table} for the sample from prod ({dev_cur.rowcount} rows).")
+            dev_cur.execute("DROP TABLE incoming")
+
+
 def copy_resolution_tables(config_file: Path) -> None:
     """
     Replaces the dev copies of RESOLUTION_TABLES with prod's current rows.
@@ -329,29 +428,21 @@ def copy_resolution_tables(config_file: Path) -> None:
     Args:
         config_file (Path): The dev config file (read-only prod and dev connections).
     """
-    db.assert_dev_database(config_file=config_file)
-    prod_conn = psycopg2.connect(**db.get_db_credentials(config_file, db=PROD_READONLY_DB))
-    dev_conn = psycopg2.connect(**db.get_db_credentials(config_file))
-    try:
-        with prod_conn.cursor() as prod_cur, dev_conn.cursor() as dev_cur:
-            for table, id_column in RESOLUTION_TABLES:
-                buffer = io.StringIO()
-                prod_cur.copy_expert(f"COPY {table} TO STDOUT", buffer)
-                buffer.seek(0)
-                dev_cur.execute(f"TRUNCATE {table}")
-                dev_cur.copy_expert(f"COPY {table} FROM STDIN", buffer)
-                copied = dev_cur.rowcount
-                if id_column:
-                    # Copied ids bypass the sequence; advance it so dev inserts don't collide
-                    dev_cur.execute(
-                        f"SELECT setval(pg_get_serial_sequence('{table}', '{id_column}'), "
-                        f"COALESCE(MAX({id_column}), 0) + 1, false) FROM {table}"
-                    )
-                logger.info(f"Copied {table} from prod ({copied} rows).")
-        dev_conn.commit()
-    finally:
-        prod_conn.close()
-        dev_conn.close()
+    with prod_and_dev_cursors(config_file=config_file) as (prod_cur, dev_cur):
+        for table, id_column in RESOLUTION_TABLES:
+            buffer = io.StringIO()
+            prod_cur.copy_expert(f"COPY {table} TO STDOUT", buffer)
+            buffer.seek(0)
+            dev_cur.execute(f"TRUNCATE {table}")
+            dev_cur.copy_expert(f"COPY {table} FROM STDIN", buffer)
+            copied = dev_cur.rowcount
+            if id_column:
+                # Copied ids bypass the sequence; advance it so dev inserts don't collide
+                dev_cur.execute(
+                    f"SELECT setval(pg_get_serial_sequence('{table}', '{id_column}'), "
+                    f"COALESCE(MAX({id_column}), 0) + 1, false) FROM {table}"
+                )
+            logger.info(f"Copied {table} from prod ({copied} rows).")
 
 
 def write_manifest(
@@ -435,6 +526,7 @@ if __name__ == "__main__":
             rosters=rosters,
             subjects=subjects,
         )
+        copy_sample_records(config_file=config_file, subjects=subjects)
         copy_resolution_tables(config_file=config_file)
         write_manifest(
             stub_root=stub_root,
