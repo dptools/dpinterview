@@ -5,7 +5,8 @@ Syncs the dev stub data root: a linked sample of subjects from the real PHOENIX 
 Samples a stable fraction (default 10%) of rostered subjects, labelling those with an unmatched
 runsheet or interview, and links their raw/ folders from a read-only mount of the real tree;
 dev's own outputs are kept. Raising the fraction adds subjects to the existing sample.
-Also copies from prod the sampled subjects' form data (runsheets) and staff-entered resolutions.
+Also copies from prod the lookup tables, the sampled subjects' form data (runsheets), and
+staff-entered resolutions.
 """
 
 import sys
@@ -58,6 +59,12 @@ console = utils.get_console()
 SAMPLE_FRACTION = 0.10
 MANIFEST_NAME = "dev_root_manifest.json"
 PROD_READONLY_DB = "postgresql_prod_readonly"
+
+# Lookup tables init_db fills when it creates them; a schema-only copy leaves them empty.
+LOOKUP_TABLES = [
+    ("public.interview_types", ["interview_type"]),
+    ("public.interview_roles", ["ir_role"]),
+]
 
 # Sampled subjects' rows copied from prod, parents first, as (table, primary key columns).
 # Runsheet JSONs are in the real tree only some nights, so a daytime build rarely sees them.
@@ -353,6 +360,71 @@ def table_columns(cursor: psycopg2.extensions.cursor, table: str) -> List[str]:
     return [row[0] for row in cursor.fetchall()]
 
 
+def upsert_from_prod(
+    prod_cur: psycopg2.extensions.cursor,
+    dev_cur: psycopg2.extensions.cursor,
+    table: str,
+    key_columns: List[str],
+    where: str,
+) -> int:
+    """
+    Copies prod's rows of a table matching `where` into dev, updating rows dev already has.
+
+    Args:
+        prod_cur (cursor): A cursor on the read-only prod connection.
+        dev_cur (cursor): A cursor on the dev connection.
+        table (str): The schema-qualified table name.
+        key_columns (List[str]): The table's primary key or unique columns.
+        where (str): A SQL condition selecting prod's rows.
+
+    Returns:
+        int: The number of rows inserted or updated in dev.
+    """
+    columns = table_columns(cursor=dev_cur, table=table)
+    column_list = ", ".join(columns)
+
+    buffer = io.StringIO()
+    prod_cur.copy_expert(
+        f"COPY (SELECT {column_list} FROM {table} WHERE {where}) TO STDOUT", buffer
+    )
+    buffer.seek(0)
+
+    updates = [c for c in columns if c not in key_columns]
+    on_conflict = (
+        "DO UPDATE SET " + ", ".join(f"{c} = EXCLUDED.{c}" for c in updates)
+        if updates
+        else "DO NOTHING"
+    )
+    dev_cur.execute(f"CREATE TEMP TABLE incoming (LIKE {table})")
+    dev_cur.copy_expert(f"COPY incoming ({column_list}) FROM STDIN", buffer)
+    dev_cur.execute(
+        f"INSERT INTO {table} ({column_list}) SELECT {column_list} FROM incoming"
+        f" ON CONFLICT ({', '.join(key_columns)}) {on_conflict}"
+    )
+    upserted = dev_cur.rowcount
+    dev_cur.execute("DROP TABLE incoming")
+    return upserted
+
+
+def copy_lookup_tables(config_file: Path) -> None:
+    """
+    Upserts all of prod's LOOKUP_TABLES rows into dev.
+
+    Args:
+        config_file (Path): The dev config file (read-only prod and dev connections).
+    """
+    with prod_and_dev_cursors(config_file=config_file) as (prod_cur, dev_cur):
+        for table, key_columns in LOOKUP_TABLES:
+            upserted = upsert_from_prod(
+                prod_cur=prod_cur,
+                dev_cur=dev_cur,
+                table=table,
+                key_columns=key_columns,
+                where="TRUE",
+            )
+            logger.info(f"Copied {table} from prod ({upserted} rows).")
+
+
 def copy_sample_records(config_file: Path, subjects: List[SampledSubject]) -> None:
     """
     Upserts prod's SAMPLE_TABLES rows for the sampled subjects into dev.
@@ -368,34 +440,18 @@ def copy_sample_records(config_file: Path, subjects: List[SampledSubject]) -> No
 
     with prod_and_dev_cursors(config_file=config_file) as (prod_cur, dev_cur):
         for table, key_columns in SAMPLE_TABLES:
-            columns = table_columns(cursor=dev_cur, table=table)
-            column_list = ", ".join(columns)
-            if "subject_id" in columns:
+            if "subject_id" in table_columns(cursor=dev_cur, table=table):
                 where = prod_cur.mogrify("(study_id, subject_id) IN %s", (pairs,))
             else:
                 where = prod_cur.mogrify("study_id IN %s", (studies,))
-
-            buffer = io.StringIO()
-            prod_cur.copy_expert(
-                f"COPY (SELECT {column_list} FROM {table} WHERE {where.decode()}) TO STDOUT",
-                buffer,
+            upserted = upsert_from_prod(
+                prod_cur=prod_cur,
+                dev_cur=dev_cur,
+                table=table,
+                key_columns=key_columns,
+                where=where.decode(),
             )
-            buffer.seek(0)
-
-            updates = [c for c in columns if c not in key_columns]
-            on_conflict = (
-                "DO UPDATE SET " + ", ".join(f"{c} = EXCLUDED.{c}" for c in updates)
-                if updates
-                else "DO NOTHING"
-            )
-            dev_cur.execute(f"CREATE TEMP TABLE incoming (LIKE {table})")
-            dev_cur.copy_expert(f"COPY incoming ({column_list}) FROM STDIN", buffer)
-            dev_cur.execute(
-                f"INSERT INTO {table} ({column_list}) SELECT {column_list} FROM incoming"
-                f" ON CONFLICT ({', '.join(key_columns)}) {on_conflict}"
-            )
-            logger.info(f"Copied {table} for the sample from prod ({dev_cur.rowcount} rows).")
-            dev_cur.execute("DROP TABLE incoming")
+            logger.info(f"Copied {table} for the sample from prod ({upserted} rows).")
 
 
 def copy_resolution_tables(config_file: Path) -> None:
@@ -501,6 +557,7 @@ if __name__ == "__main__":
         rosters=rosters,
         subjects=subjects,
     )
+    copy_lookup_tables(config_file=config_file)
     copy_sample_records(config_file=config_file, subjects=subjects)
     copy_resolution_tables(config_file=config_file)
     write_manifest(

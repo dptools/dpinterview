@@ -78,13 +78,14 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    `raw/` folder is a link into the read-only mount, so the stub takes almost no disk and shows
    the real tree live; dev's own outputs are real folders beside it. Rerun to refresh the
    sample: subjects that left it lose their link, and their dev outputs are kept. For a full
-   reset, delete the stub directory first. It refuses to touch a stub it did not create.
-   Each run also copies the sampled subjects' `study`, `subjects` and `form_data` rows from prod
-   (the runsheet JSONs are in the real tree only some nights, so a daytime build rarely sees
-   them), and replaces dev's `manual_qc`, `dashboard_actions` and `datetime_overrides` with
-   prod's current rows, so entries made through the dev dashboard do not survive a rerun. The
-   audio QC override is not copied: it lives on `transcribeme.audio_qc` rows the dev pipeline
-   creates itself.
+   reset, delete the stub directory first. It refuses to touch a stub it did not create. Each
+   run also copies prod's lookup tables (`interview_types`, `interview_roles`, which `init_db`
+   fills and a schema-only copy leaves empty) and the sampled subjects' `study`, `subjects` and
+   `form_data` rows from prod (the runsheet JSONs are in the real tree only some nights, so a
+   daytime build rarely sees them), and replaces dev's `manual_qc`, `dashboard_actions` and
+   `datetime_overrides` with prod's current rows, so entries made through the dev dashboard do
+   not survive a rerun. The audio QC override is not copied: it lives on `transcribeme.audio_qc`
+   rows the dev pipeline creates itself.
 
    ```bash
    python pipeline/scripts/build_dev_root.py
