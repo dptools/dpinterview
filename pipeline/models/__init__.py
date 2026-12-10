@@ -60,12 +60,12 @@ def init_db(config_file: Path):
     Initializes the database.
 
     WARNING: This will drop all tables and recreate them. Refuses to run unless
-    the configured database is a *_dev database.
+    the configured database is a *_dev database or has no tables yet.
 
     Args:
         config_file (Path): Path to the config file.
     """
-    db.assert_dev_database(config_file=config_file)
+    db.assert_safe_to_drop_tables(config_file=config_file)
 
     drop_queries_l: List[Union[str, List[str]]] = [
         PdfReport.drop_table_query(),

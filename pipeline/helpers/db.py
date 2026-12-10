@@ -437,24 +437,37 @@ def resolve_failure(
         )
 
 
-def assert_dev_database(config_file: Path, db: str = "postgresql") -> None:
+def assert_safe_to_drop_tables(config_file: Path, db: str = "postgresql") -> None:
     """
-    Refuses destructive operations unless the connected database's name ends in '_dev'.
+    Refuses table drops unless the connected database is a *_dev database or has no tables yet.
 
     Args:
         config_file (Path): The path to the configuration file.
         db (str): The section of the configuration file to use.
 
     Raises:
-        RuntimeError: If the connected database is not a dev database.
+        RuntimeError: If the database is neither a dev database nor empty.
     """
     # Ask the live connection rather than trusting the configured name.
     database_name = fetch_record(
         config_file=config_file, query="SELECT current_database();", db=db
     )
-    if database_name is None or not database_name.endswith("_dev"):
+    if database_name is not None and database_name.endswith("_dev"):
+        return
+
+    # A database with no tables has nothing to lose: first-time setup of a new deployment
+    table_count = fetch_record(
+        config_file=config_file,
+        query="""
+            SELECT count(*) FROM information_schema.tables
+            WHERE table_schema NOT IN ('pg_catalog', 'information_schema');
+        """,
+        db=db,
+    )
+    if table_count != "0":
         raise RuntimeError(
-            f"Refusing destructive operation on '{database_name}': only *_dev databases allowed."
+            f"Refusing to drop tables in '{database_name}': it already has {table_count} "
+            "tables and is not a *_dev database."
         )
 
 
