@@ -84,8 +84,9 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    `form_data` rows from prod (the runsheet JSONs are in the real tree only some nights, so a
    daytime build rarely sees them), and replaces dev's `manual_qc`, `dashboard_actions` and
    `datetime_overrides` with prod's current rows, so entries made through the dev dashboard do
-   not survive a rerun. The audio QC override is not copied: it lives on `transcribeme.audio_qc`
-   rows the dev pipeline creates itself.
+   not survive a rerun. Override paths are rewritten from `[dev_root] prod_data_root` to the
+   stub, since the crawlers look overrides up by raw path. The audio QC override is not copied:
+   it lives on `transcribeme.audio_qc` rows the dev pipeline creates itself.
 
    ```bash
    python pipeline/scripts/build_dev_root.py
