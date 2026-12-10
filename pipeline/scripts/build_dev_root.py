@@ -74,11 +74,12 @@ SAMPLE_TABLES = [
     ("public.form_data", ["subject_id", "study_id", "form_name", "event_name"]),
 ]
 
-# Staff-entered resolutions the pipeline can't regenerate, as (table, serial id column).
+# Staff-entered resolutions the pipeline can't regenerate, as
+# (table, serial id column, column holding prod raw paths the dev crawlers look up).
 RESOLUTION_TABLES = [
-    ("public.manual_qc", None),
-    ("public.dashboard_actions", "da_id"),
-    ("pipeline_ledger.datetime_overrides", "do_id"),
+    ("public.manual_qc", None, None),
+    ("public.dashboard_actions", "da_id", None),
+    ("pipeline_ledger.datetime_overrides", "do_id", "do_identifier"),
 ]
 
 # Adapted from dpinterview-web's missing-runsheet/missing issue routes, without the manual_qc
@@ -456,15 +457,17 @@ def copy_sample_records(config_file: Path, subjects: List[SampledSubject]) -> No
             logger.info(f"Copied {table} for the sample from prod ({upserted} rows).")
 
 
-def copy_resolution_tables(config_file: Path) -> None:
+def copy_resolution_tables(config_file: Path, prod_data_root: Path, stub_root: Path) -> None:
     """
-    Replaces the dev copies of RESOLUTION_TABLES with prod's current rows.
+    Replaces the dev copies of RESOLUTION_TABLES with prod's rows, with prod paths made stub paths.
 
     Args:
         config_file (Path): The dev config file (read-only prod and dev connections).
+        prod_data_root (Path): The data root as prod sees it ([dev_root] prod_data_root).
+        stub_root (Path): The dev data root.
     """
     with prod_and_dev_cursors(config_file=config_file) as (prod_cur, dev_cur):
-        for table, id_column in RESOLUTION_TABLES:
+        for table, id_column, path_column in RESOLUTION_TABLES:
             buffer = io.StringIO()
             prod_cur.copy_expert(f"COPY {table} TO STDOUT", buffer)
             buffer.seek(0)
@@ -476,6 +479,17 @@ def copy_resolution_tables(config_file: Path) -> None:
                 dev_cur.execute(
                     f"SELECT setval(pg_get_serial_sequence('{table}', '{id_column}'), "
                     f"COALESCE(MAX({id_column}), 0) + 1, false) FROM {table}"
+                )
+            if path_column:
+                dev_cur.execute(
+                    f"UPDATE {table} SET {path_column} = %(stub)s || substr({path_column}, %(cut)s)"
+                    f" WHERE left({path_column}, %(length)s) = %(prod)s",
+                    {
+                        "stub": f"{stub_root}/",
+                        "prod": f"{prod_data_root}/",
+                        "length": len(f"{prod_data_root}/"),
+                        "cut": len(f"{prod_data_root}/") + 1,
+                    },
                 )
             logger.info(f"Copied {table} from prod ({copied} rows).")
 
@@ -529,7 +543,9 @@ if __name__ == "__main__":
     console.rule(f"[bold red]{MODULE_NAME}")
     logger.info(f"Using config file: {config_file}")
 
-    source_root = Path(utils.config(config_file, section="dev_root")["source_root"])
+    dev_root_params = utils.config(config_file, section="dev_root")
+    source_root = Path(dev_root_params["source_root"])
+    prod_data_root = Path(dev_root_params["prod_data_root"])
     stub_root = orchestrator.get_data_root(config_file=config_file)
     check_roots_are_separate(source_root=source_root, stub_root=stub_root)
     check_source_is_read_only(source_root=source_root)
@@ -561,7 +577,9 @@ if __name__ == "__main__":
     )
     copy_lookup_tables(config_file=config_file)
     copy_sample_records(config_file=config_file, subjects=subjects)
-    copy_resolution_tables(config_file=config_file)
+    copy_resolution_tables(
+        config_file=config_file, prod_data_root=prod_data_root, stub_root=stub_root
+    )
     write_manifest(
         stub_root=stub_root,
         subjects=subjects,
