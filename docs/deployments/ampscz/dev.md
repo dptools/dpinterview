@@ -11,8 +11,8 @@ database, so pipeline changes can be dry-run without touching the scheduled prod
 - **A read-only mount of the real tree.** The stub's `raw/` folders link into it, so any write
   there fails, even as root; `build_dev_root.py` refuses a `source_root` that is not read-only.
 - **A dev Postgres role** that owns the `_dev` databases and can only read prod.
-- **Drop guard.** `init_db` and `init_dist_table` refuse to run unless the connected database
-  name ends in `_dev` (`db.assert_dev_database`).
+- **Drop guard.** `init_db`, `init_dist_table` and `build_dev_root.py` refuse to run unless the
+  connected database name ends in `_dev` or it has no tables yet (`db.assert_safe_to_drop_tables`).
 - **Separate clone, separate config.** The default config is `<clone>/config.ini`, resolved from
   the script's location rather than the working directory.
 
@@ -89,7 +89,7 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    it lives on `transcribeme.audio_qc` rows the dev pipeline creates itself.
 
    ```bash
-   python pipeline/scripts/build_dev_root.py
+   uv run python pipeline/scripts/build_dev_root.py
    ```
 
 6. **Run** crawlers and runners from the clone without `-c`; each logs the config it used.
