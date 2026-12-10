@@ -331,7 +331,7 @@ def prod_and_dev_cursors(
     Yields:
         Tuple[cursor, cursor]: The prod and dev cursors.
     """
-    db.assert_dev_database(config_file=config_file)
+    db.assert_safe_to_drop_tables(config_file=config_file)
     prod_conn = psycopg2.connect(**db.get_db_credentials(config_file, db=PROD_READONLY_DB))
     dev_conn = psycopg2.connect(**db.get_db_credentials(config_file))
     try:
