@@ -9,8 +9,8 @@ from typing import Literal, Optional, List
 from pipeline.helpers import db
 
 # The crawler step that dated a part: a timestamp in its name, a date-only name the runsheet
-# or metadata confirmed, a staff override, or its recordings' metadata
-DatetimeSource = Literal["name", "name_date", "staff_override", "metadata"]
+# or metadata confirmed, a staff override, its recordings' metadata, or its name's timepoint
+DatetimeSource = Literal["name", "name_date", "staff_override", "metadata", "timepoint_label"]
 
 
 class InterviewParts:

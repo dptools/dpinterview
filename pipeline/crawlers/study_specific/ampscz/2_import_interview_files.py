@@ -51,13 +51,31 @@ MODULE_NAME = "import_interview_files"
 INSTANCE_NAME = MODULE_NAME
 
 # Media that can be an interview's recording, loose in a type folder or in a folder
-# (.wav is the timestamp-named recorder format, crawled separately)
+# (.wav, the recorder format, is crawled separately; one without a timestamp name joins the undated)
 MEDIA_SUFFIXES = (".mp4", ".m4a")
 
 # Days a renamed folder's name date may sit from a runsheet entry and still be trusted
 RUNSHEET_MATCH_WINDOW_DAYS = 1
 # An entry with a part this close is already covered, as dpinterview-web's Missing dashboard counts it
 RUNSHEET_CLAIM_WINDOW_DAYS = 10
+
+# Words staff use for recordings they set aside, never matched by the timepoint in their name
+SET_ASIDE_MARKERS = ("dummy", "review", "extraneous", "additional")
+# Dates and times in a name, removed before reading its timepoint so their digits aren't months;
+# never starting mid-token, so 'M2_1.30.24' keeps its 'M2'
+NAME_DATE_TIME_PATTERN = re.compile(
+    r"(?<![a-z\d])(?:gmt\d{8}-\d{6}|\d{4}[-_.]?\d{2}[-_.]?\d{2}(?:\d{6})?"
+    r"|\d{1,2}[-_.]\d{1,2}[-_.]\d{2,4}|\d{1,2}\.\d{2}(?:\.\d{2})?)"
+)
+# Timepoint words, read from a name lowercased with every other character a space
+TIMEPOINT_PATTERNS = {
+    "screening": re.compile(r"\bscreen(?:ing|er)?\b|\bscereening\b"),
+    "baseline": re.compile(r"\b(?:baseline|bl)\b"),
+    "conversion": re.compile(r"\bconversion\b"),
+}
+# 'M2', 'month 02', 'M2V1' first; '6 month', '9mos' only if no month word leads
+MONTH_FIRST_PATTERN = re.compile(r"\bm(?:onths?|os?)? ?0?(\d{1,2})(?=\b|v\d)")
+MONTH_LAST_PATTERN = re.compile(r"\b0?(\d{1,2}) ?(?:m|mo|mos|months?)\b")
 
 
 class UndatedPath(NamedTuple):
@@ -82,6 +100,23 @@ class Rejection(NamedTuple):
     undated: UndatedPath
     error_code: str
     detail: str
+    metadata_date: Optional[date] = None
+
+
+class RunsheetEntry(NamedTuple):
+    """A runsheet entry: its day from consent, its event without the arm, and its date."""
+
+    day: int
+    event: str
+    entry_date: date
+
+
+class TimepointCandidate(NamedTuple):
+    """An unmatched path whose name's timepoint names an unclaimed runsheet entry."""
+
+    rejection: Rejection
+    entry: RunsheetEntry
+    part_date: date
 
 logger = logging.getLogger(MODULE_NAME)
 logargs = {
@@ -258,6 +293,8 @@ def choose_session_recordings(raw_path: Path) -> Union[List[Path], str]:
         Union[List[Path], str]: The recordings, or why none can stand for a single session.
     """
     if raw_path.is_file():
+        if raw_path.suffix.lower() == ".wav":
+            return "A .wav recording carries no creation date"
         return [raw_path]
 
     # Top-level recordings stand for the folder, as for timestamped folders
@@ -465,6 +502,32 @@ def parse_name_datetime(name: str) -> Tuple[Optional[date], Optional[time]]:
     return name_date, name_time
 
 
+def parse_timepoint(name: str, subject_id: str) -> Optional[str]:
+    """
+    Reads the runsheet event a recording's name gives, such as 'screening' or 'month_2'.
+
+    Args:
+        name (str): A loose file's or undated folder's name.
+        subject_id (str): The subject ID, removed so its digits aren't read.
+
+    Returns:
+        Optional[str]: The event without its arm, or None if the name gives none, or several.
+    """
+    text = name.lower()
+    if Path(text).suffix in MEDIA_SUFFIXES + (".wav",):
+        text = Path(text).stem
+    if any(marker in text for marker in SET_ASIDE_MARKERS):
+        return None
+    text = text.replace(subject_id.lower(), " ")
+    text = NAME_DATE_TIME_PATTERN.sub(" ", text)
+    text = re.sub(r"[^a-z0-9]+", " ", text)
+
+    events = {event for event, pattern in TIMEPOINT_PATTERNS.items() if pattern.search(text)}
+    months = MONTH_FIRST_PATTERN.findall(text) or MONTH_LAST_PATTERN.findall(text)
+    events |= {f"month_{int(month)}" for month in months}
+    return events.pop() if len(events) == 1 else None
+
+
 def matches_runsheet(interview_day: int, expected_days: List[int]) -> bool:
     """
     Checks whether an interview day falls within the match window of any runsheet entry.
@@ -482,11 +545,11 @@ def matches_runsheet(interview_day: int, expected_days: List[int]) -> bool:
     )
 
 
-def fetch_expected_days(
+def fetch_runsheet_entries(
     config_file: Path, study_id: str, subject_id: str
-) -> Dict[str, List[int]]:
+) -> Dict[str, List[RunsheetEntry]]:
     """
-    Fetches a subject's runsheet entry days, by interview type.
+    Fetches a subject's runsheet entries, by interview type.
 
     Args:
         config_file (Path): The path to the configuration file.
@@ -494,60 +557,25 @@ def fetch_expected_days(
         subject_id (str): The subject ID.
 
     Returns:
-        Dict[str, List[int]]: Expected interview days keyed by InterviewType value.
+        Dict[str, List[RunsheetEntry]]: Runsheet entries keyed by InterviewType value.
     """
     query = f"""
-        SELECT expected_interview_type, expected_interview_day
+        SELECT expected_interview_type, expected_interview_day, event_name, expected_interview_date
         FROM public.expected_interviews
         WHERE study_id = '{db.santize_string(study_id)}'
             AND subject_id = '{db.santize_string(subject_id)}';
     """
     df = db.execute_sql(config_file=config_file, query=query)
 
-    expected_days: Dict[str, List[int]] = {}
+    entries: Dict[str, List[RunsheetEntry]] = {}
     for row in df.itertuples(index=False):
-        expected_days.setdefault(row.expected_interview_type, []).append(
-            int(row.expected_interview_day)
-        )
-    return expected_days
-
-
-def override_or_record_failure(
-    config_file: Path,
-    raw_path: Path,
-    error_code: str,
-    error: Union[str, Exception],
-    study_id: str,
-    subject_id: str,
-) -> Optional[datetime]:
-    """
-    Returns the staff-confirmed datetime override for a raw path the crawler
-    could not date itself, or records a pipeline failure and returns None.
-
-    Args:
-        config_file (Path): The path to the configuration file.
-        raw_path (Path): The raw interview file or directory.
-        error_code (str): The pipeline_failures error code to record if there is no override.
-        error (Union[str, Exception]): The error to record if there is no override.
-        study_id (str): The study ID.
-        subject_id (str): The subject ID.
-
-    Returns:
-        Optional[datetime]: The override datetime, or None if none has been recorded.
-    """
-    override_datetime = lookup_override(
-        config_file=config_file, raw_path=raw_path, subject_id=subject_id
-    )
-    if override_datetime is None:
-        record_undated(
-            config_file=config_file,
-            raw_path=raw_path,
-            error_code=error_code,
-            error=error,
-            study_id=study_id,
-            subject_id=subject_id,
-        )
-    return override_datetime
+        entries.setdefault(row.expected_interview_type, []).append(RunsheetEntry(
+            day=int(row.expected_interview_day),
+            # 'month_2_arm_1' -> 'month_2': a subject is in one arm
+            event=re.sub(r"_arm_\d+$", "", row.event_name),
+            entry_date=row.expected_interview_date.date(),
+        ))
+    return entries
 
 
 def lookup_override(
@@ -821,7 +849,12 @@ def pick_session_primaries(
             )
         else:
             rejections.extend(
-                Rejection(c.undated, c.undated.error_code, f"{len(same_day)} recordings date to {metadata_date}; cannot choose one")
+                Rejection(
+                    c.undated,
+                    c.undated.error_code,
+                    f"{len(same_day)} recordings date to {metadata_date}; cannot choose one",
+                    metadata_date,
+                )
                 for c in same_day
             )
     return kept, rejections
@@ -855,39 +888,94 @@ def match_to_entries(
             rejections.append(Rejection(candidate.undated, code, (
                 f"Metadata date {metadata_date} has no unmatched runsheet entry "
                 f"within {RUNSHEET_MATCH_WINDOW_DAYS} day(s)"
-            )))
+            ), metadata_date))
         elif len(days) > 1:
             rejections.append(Rejection(candidate.undated, code, (
                 f"Metadata date {metadata_date} is near {len(days)} runsheet entries"
-            )))
+            ), metadata_date))
         elif claims[days[0]] > 1:
             rejections.append(Rejection(candidate.undated, code, (
                 f"Metadata date {metadata_date} shares its runsheet entry with another recording"
-            )))
+            ), metadata_date))
         else:
             matched.append(candidate)
     return matched, rejections
 
 
-def match_by_metadata(
+def choose_timepoint_entries(
+    rejections: List[Rejection], unclaimed_entries: List[RunsheetEntry], subject_id: str
+) -> Tuple[List[TimepointCandidate], List[Rejection]]:
+    """
+    Pairs each importable rejected path with the unclaimed runsheet entry its name's timepoint gives.
+
+    A metadata date must lie within the claim window of that entry and dates the part; without
+    one, the entry's date stands in. Two paths naming the same entry are both left unmatched.
+
+    Args:
+        rejections (List[Rejection]): Paths the metadata tier could not match.
+        unclaimed_entries (List[RunsheetEntry]): Entries no part covers, this pass's matches included.
+        subject_id (str): The subject ID.
+
+    Returns:
+        Tuple[List[TimepointCandidate], List[Rejection]]: The paired paths, and the rest.
+    """
+    entries_by_event = {e.event: e for e in unclaimed_entries}
+    candidates: List[TimepointCandidate] = []
+    unmatched: List[Rejection] = []
+    for rejection in rejections:
+        path = rejection.undated.path
+        # Copies of a dated session, and folders with no single recording set, stay unmatched
+        importable = path.is_file() or isinstance(find_media_dir(path), Path)
+        event = parse_timepoint(path.name, subject_id)
+        if rejection.error_code == "day_taken" or not importable or event is None:
+            unmatched.append(rejection)
+            continue
+
+        entry = entries_by_event.get(event)
+        if entry is None:
+            note = f"timepoint '{event}' has no unclaimed runsheet entry"
+        elif (
+            rejection.metadata_date is not None
+            and abs((rejection.metadata_date - entry.entry_date).days) > RUNSHEET_CLAIM_WINDOW_DAYS
+        ):
+            note = f"timepoint '{event}' runsheet entry is dated {entry.entry_date}"
+        else:
+            candidates.append(TimepointCandidate(
+                rejection, entry, rejection.metadata_date or entry.entry_date
+            ))
+            continue
+        unmatched.append(rejection._replace(detail=f"{rejection.detail}; {note}"))
+
+    claims = Counter(c.entry for c in candidates)
+    shared = [c for c in candidates if claims[c.entry] > 1]
+    unmatched.extend(
+        c.rejection._replace(
+            detail=f"{c.rejection.detail}; timepoint '{c.entry.event}' is named by another recording too"
+        )
+        for c in shared
+    )
+    return [c for c in candidates if claims[c.entry] == 1], unmatched
+
+
+def match_undated_paths(
     config_file: Path,
     undated_paths: List[UndatedPath],
     dated_parts: List[InterviewParts],
-    expected_days: List[int],
+    runsheet_entries: List[RunsheetEntry],
     interview_type: InterviewType,
     study_id: str,
     subject_id: str,
     consent_date: datetime,
 ) -> List[InterviewParts]:
     """
-    Builds parts for undated folders and loose files whose recordings' metadata date lands
-    alone on a runsheet entry no other part covers.
+    Builds parts for undated folders and loose files that land alone on a runsheet entry no
+    other part covers: by their recordings' metadata date, else by the timepoint in their name.
 
     Args:
         config_file (Path): The path to the configuration file.
         undated_paths (List[UndatedPath]): Undated folders and loose files of this type.
         dated_parts (List[InterviewParts]): This type's parts dated another way this pass.
-        expected_days (List[int]): This type's runsheet entry days, counted from consent.
+        runsheet_entries (List[RunsheetEntry]): This type's runsheet entries.
         interview_type (InterviewType): The interview type.
         study_id (str): The study ID.
         subject_id (str): The subject ID.
@@ -897,13 +985,14 @@ def match_by_metadata(
         List[InterviewParts]: The matched parts; the rest are recorded as failures.
     """
     # Claims come from this pass only: a part matched on an earlier pass is undated again now
-    unclaimed_days = [
-        d for d in expected_days
-        if not any(abs(d - p.interview_day) <= RUNSHEET_CLAIM_WINDOW_DAYS for p in dated_parts)
+    unclaimed_entries = [
+        e for e in runsheet_entries
+        if not any(abs(e.day - p.interview_day) <= RUNSHEET_CLAIM_WINDOW_DAYS for p in dated_parts)
     ]
 
     matched: List[MetadataCandidate] = []
-    if not unclaimed_days:
+    timepoint_matched: List[TimepointCandidate] = []
+    if not unclaimed_entries:
         # Nothing to fill, so skip probing entirely
         rejections = [
             Rejection(u, u.error_code, f"No unmatched {interview_type.value} runsheet entry to fill")
@@ -927,14 +1016,40 @@ def match_by_metadata(
             candidates=candidates, taken_days={p.interview_day for p in dated_parts}
         )
         matched, entry_rejections = match_to_entries(
-            candidates=primaries, unclaimed_days=unclaimed_days
+            candidates=primaries, unclaimed_days=[e.day for e in unclaimed_entries]
         )
         rejections += same_day_rejections + entry_rejections
+
+        # The timepoint tier fills only what the metadata tier left unclaimed
+        still_unclaimed = [
+            e for e in unclaimed_entries
+            if not any(
+                abs(e.day - c.part.interview_day) <= RUNSHEET_CLAIM_WINDOW_DAYS for c in matched
+            )
+        ]
+        timepoint_matched, rejections = choose_timepoint_entries(
+            rejections=rejections, unclaimed_entries=still_unclaimed, subject_id=subject_id
+        )
 
     for candidate in matched:
         logger.info(
             f"{subject_id}: Dated {candidate.undated.path.name} by its metadata, matched to the runsheet"
         )
+    timepoint_parts: List[InterviewParts] = []
+    for candidate in timepoint_matched:
+        logger.info(
+            f"{subject_id}: Matched {candidate.rejection.undated.path.name} to the "
+            f"'{candidate.entry.event}' runsheet entry by the timepoint in its name"
+        )
+        timepoint_parts.append(build_interview_part(
+            interview_path=candidate.rejection.undated.path,
+            actual_interview_datetime=datetime.combine(candidate.part_date, time()),
+            datetime_source="timepoint_label",
+            interview_type=interview_type,
+            study_id=study_id,
+            subject_id=subject_id,
+            consent_date=consent_date,
+        ))
     for rejection in rejections:
         record_undated(
             config_file=config_file,
@@ -944,7 +1059,7 @@ def match_by_metadata(
             study_id=study_id,
             subject_id=subject_id,
         )
-    return [c.part for c in matched]
+    return [c.part for c in matched] + timepoint_parts
 
 
 def fetch_interviews(
@@ -998,7 +1113,7 @@ def fetch_interviews(
 
     interview_parts: List[InterviewParts] = []
     # Fetched only once a renamed folder needs it, so most subjects make no extra query
-    expected_days: Optional[Dict[str, List[int]]] = None
+    runsheet_entries: Optional[Dict[str, List[RunsheetEntry]]] = None
     for interview_type in interview_types:
         interview_type_path = (
             study_path / "raw" / subject_id / "interviews" / interview_type.value
@@ -1072,16 +1187,16 @@ def fetch_interviews(
                 actual_interview_datetime = datetime.strptime(
                     interview_datetime_str, "%Y%m%d%H%M%S"
                 )
-            except ValueError as e:
-                override_datetime = override_or_record_failure(
-                    config_file=config_file,
-                    raw_path=wav_file,
-                    error_code="datetime_parse",
-                    error=e,
-                    study_id=study_id,
-                    subject_id=subject_id,
+            except ValueError:
+                override_datetime = lookup_override(
+                    config_file=config_file, raw_path=wav_file, subject_id=subject_id
                 )
                 if override_datetime is None:
+                    undated_paths.append(UndatedPath(
+                        wav_file,
+                        "datetime_parse",
+                        f"No 'YYYYMMDDHHMMSS' name: {wav_file.name}",
+                    ))
                     continue
                 actual_interview_datetime = override_datetime
                 datetime_source = "staff_override"
@@ -1131,18 +1246,18 @@ def fetch_interviews(
 
         # Runs after every other part of this type is dated, to see which days are taken
         if name_dated_dirs or undated_paths:
-            if expected_days is None:
-                expected_days = fetch_expected_days(
+            if runsheet_entries is None:
+                runsheet_entries = fetch_runsheet_entries(
                     config_file=config_file, study_id=study_id, subject_id=subject_id
                 )
-            type_expected_days = expected_days.get(interview_type.value, [])
+            type_entries = runsheet_entries.get(interview_type.value, [])
         if name_dated_dirs:
             interview_type_parts.extend(
                 match_name_dated_dirs(
                     config_file=config_file,
                     name_dated_dirs=name_dated_dirs,
                     dated_parts=interview_type_parts,
-                    expected_days=type_expected_days,
+                    expected_days=[e.day for e in type_entries],
                     interview_type=interview_type,
                     study_id=study_id,
                     subject_id=subject_id,
@@ -1152,11 +1267,11 @@ def fetch_interviews(
         # After name-dated folders, so their parts claim runsheet entries first
         if undated_paths:
             interview_type_parts.extend(
-                match_by_metadata(
+                match_undated_paths(
                     config_file=config_file,
                     undated_paths=undated_paths,
                     dated_parts=interview_type_parts,
-                    expected_days=type_expected_days,
+                    runsheet_entries=type_entries,
                     interview_type=interview_type,
                     study_id=study_id,
                     subject_id=subject_id,
