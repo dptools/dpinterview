@@ -312,7 +312,9 @@ def link_sample(
     # Data dictionary read by 6_import_data_dictionary.py
     data_dictionary = Path("GENERAL", "redcap_metadata.csv")
     (stub_root / data_dictionary).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(source_root / data_dictionary, stub_root / data_dictionary)
+    # copyfile, not copy2: the mount's read-only mode would block the next build's overwrite
+    (stub_root / data_dictionary).unlink(missing_ok=True)
+    shutil.copyfile(source_root / data_dictionary, stub_root / data_dictionary)
 
 
 @contextmanager
