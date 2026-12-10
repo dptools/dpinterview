@@ -1,6 +1,6 @@
 # AMPSCZ dev environment
 
-A dev clone on the `ampscz-dev` branch runs against a copied sample of subjects and its own
+A dev clone on the `ampscz-dev` branch runs against a linked sample of subjects and its own
 database, so pipeline changes can be dry-run without touching the scheduled prod runs.
 
 ## What keeps dev off prod
@@ -8,6 +8,8 @@ database, so pipeline changes can be dry-run without touching the scheduled prod
 - **No real paths in the dev config.** `enforce_real=True` returns `[general] data_root`, which
   in dev is the stub. The real tree appears only as `[dev_root] source_root`, read only by
   `pipeline/scripts/build_dev_root.py`.
+- **A read-only mount of the real tree.** The stub's `raw/` folders link into it, so any write
+  there fails, even as root; `build_dev_root.py` refuses a `source_root` that is not read-only.
 - **A dev Postgres role** that owns the `_dev` databases and can only read prod.
 - **Drop guard.** `init_db` and `init_dist_table` refuse to run unless the connected database
   name ends in `_dev` (`db.assert_dev_database`).
@@ -59,12 +61,24 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    For OpenFace, install Apptainer into `~/apptainer` with its `tools/install-unprivileged.sh`
    (no conda needed), and copy prod's image to `~/feature-extraction.sif` with `sudo`.
 
-4. **Stub root.** `--fraction` sets the share of subjects sampled (default 0.10). Membership
-   comes from a hash of the subject ID, so raising it only adds subjects. Only the pipeline's
-   inputs under `raw/` are copied (`interviews/`, runsheet surveys, audio journals; see
-   `RAW_INPUT_FILTERS`). Rerun to refresh the sample: only new or changed files are copied,
-   subjects that left the sample lose their `raw/` copy, and dev's own outputs are kept. For a
-   full reset, delete the stub directory first. It refuses to touch a stub it did not create.
+4. **Read-only mount** (as root, once). A second mount of the CIFS share, beside prod's
+   `/mnt/ProNET`, read-only and owned by the dev user; `nofail` keeps a failed mount from
+   blocking boot. Append it to `/etc/fstab` with `tee -a`, never `>`.
+
+   ```
+   //<server>/<share> /mnt/ProNET-dev-ro cifs ro,nofail,uid=<user>,gid=<user>,forceuid,forcegid,mfsymlinks,file_mode=0400,dir_mode=0500,vers=3.0,credentials=/root/.smbcredentials 0 0
+   ```
+
+   After `sudo mkdir -p /mnt/ProNET-dev-ro && sudo mount /mnt/ProNET-dev-ro`, both
+   `touch /mnt/ProNET-dev-ro/x` and `sudo touch /mnt/ProNET-dev-ro/x` must fail with
+   "Read-only file system".
+
+5. **Stub root.** `--fraction` sets the share of subjects sampled (default 0.10). Membership
+   comes from a hash of the subject ID, so raising it only adds subjects. Each sampled subject's
+   `raw/` folder is a link into the read-only mount, so the stub takes almost no disk and shows
+   the real tree live; dev's own outputs are real folders beside it. Rerun to refresh the
+   sample: subjects that left it lose their link, and their dev outputs are kept. For a full
+   reset, delete the stub directory first. It refuses to touch a stub it did not create.
    Each run also copies the sampled subjects' `study`, `subjects` and `form_data` rows from prod
    (the runsheet JSONs are in the real tree only some nights, so a daytime build rarely sees
    them), and replaces dev's `manual_qc`, `dashboard_actions` and `datetime_overrides` with
@@ -72,14 +86,11 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    audio QC override is not copied: it lives on `transcribeme.audio_qc` rows the dev pipeline
    creates itself.
 
-   The real tree is readable only by root, so the script reruns itself under `sudo` and gives
-   the stub back to the owner of `config.ini` when it finishes.
-
    ```bash
    python pipeline/scripts/build_dev_root.py
    ```
 
-5. **Run** crawlers and runners from the clone without `-c`; each logs the config it used.
+6. **Run** crawlers and runners from the clone without `-c`; each logs the config it used.
 
-6. **Dashboard.** Run a second `dpinterview-web` from its dev branch with
+7. **Dashboard.** Run a second `dpinterview-web` from its dev branch with
    `PG_database=<prod_db>_dev`, on its own port (`npx next start -p 3001`).

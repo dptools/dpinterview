@@ -1,10 +1,10 @@
 #!/usr/bin/env python
 """
-Syncs the dev stub data root: a mirrored sample of subjects from the real PHOENIX tree.
+Syncs the dev stub data root: a linked sample of subjects from the real PHOENIX tree.
 
 Samples a stable fraction (default 10%) of rostered subjects, labelling those with an unmatched
-runsheet or interview, and mirrors only their raw/ inputs (changed files only); dev's own outputs
-are kept. Raising the fraction adds subjects to the existing sample.
+runsheet or interview, and links their raw/ folders from a read-only mount of the real tree;
+dev's own outputs are kept. Raising the fraction adds subjects to the existing sample.
 Also copies from prod the sampled subjects' form data (runsheets) and staff-entered resolutions.
 """
 
@@ -32,7 +32,6 @@ import json
 import logging
 import os
 import shutil
-import subprocess
 from contextlib import contextmanager
 from datetime import datetime
 from typing import Dict, Iterator, List, Set, Tuple, TypedDict
@@ -59,18 +58,6 @@ console = utils.get_console()
 SAMPLE_FRACTION = 0.10
 MANIFEST_NAME = "dev_root_manifest.json"
 PROD_READONLY_DB = "postgresql_prod_readonly"
-
-# The parts of raw/<subject> the AMPSCZ crawlers read, as rsync filter rules; all else is skipped.
-RAW_INPUT_FILTERS = [
-    "--include=/interviews/",
-    "--include=/interviews/**",
-    "--include=/surveys/",
-    "--include=/surveys/*.Pronet.json",  # runsheets: [crawler] form_data_study_pattern
-    "--include=/phone/",
-    "--include=/phone/*_sound_*.mp3",  # audio journals and their date JSONs
-    "--include=/phone/*.json",
-    "--exclude=*",
-]
 
 # Sampled subjects' rows copied from prod, parents first, as (table, primary key columns).
 # Runsheet JSONs are in the real tree only some nights, so a daytime build rarely sees them.
@@ -129,30 +116,20 @@ class SampledSubject(TypedDict):
     reason: str
 
 
-def rerun_as_root() -> None:
+def check_source_is_read_only(source_root: Path) -> None:
     """
-    Re-executes this script under sudo if not already root, since the real tree is root-only.
-    """
-    if os.geteuid() != 0:
-        script = str(Path(__file__).resolve())
-        os.execvp("sudo", ["sudo", sys.executable, script, *sys.argv[1:]])
-
-
-def return_ownership(stub_root: Path, created_parents: List[Path], owner_of: Path) -> None:
-    """
-    Gives the stub root, everything under it, and any parents this run created to the dev user.
+    Refuses to link a source that is writable, so dev can never change the real tree.
 
     Args:
-        stub_root (Path): The dev stub root.
-        created_parents (List[Path]): Ancestors of the stub root that did not exist before the run.
-        owner_of (Path): A file owned by the dev user (the config file).
+        source_root (Path): The real PHOENIX root ([dev_root] source_root).
+
+    Raises:
+        RuntimeError: If source_root is not on a read-only mount.
     """
-    owner = owner_of.stat()
-    for dirpath, dirnames, filenames in os.walk(stub_root):
-        for name in [*dirnames, *filenames]:
-            os.lchown(Path(dirpath, name), owner.st_uid, owner.st_gid)
-    for path in [stub_root, *created_parents]:
-        os.lchown(path, owner.st_uid, owner.st_gid)
+    if not os.statvfs(source_root).f_flag & os.ST_RDONLY:
+        raise RuntimeError(
+            f"{source_root} is writable; [dev_root] source_root must be on a read-only mount."
+        )
 
 
 def check_roots_are_separate(source_root: Path, stub_root: Path) -> None:
@@ -194,9 +171,22 @@ def check_stub_is_ours(stub_root: Path) -> None:
         )
 
 
+def remove_raw_entry(path: Path) -> None:
+    """
+    Removes a subject's raw/ entry from the stub: a link, or a copy left by an earlier build.
+
+    Args:
+        path (Path): The stub's PROTECTED/<study>/raw/<subject> path.
+    """
+    if path.is_symlink():
+        path.unlink()
+    elif path.is_dir():
+        shutil.rmtree(path)
+
+
 def prune_departed_subjects(stub_root: Path, subjects: List[SampledSubject]) -> None:
     """
-    Removes the raw/ copies of subjects no longer in the sample, keeping dev outputs.
+    Removes the raw/ links of subjects no longer in the sample, keeping dev outputs.
 
     Args:
         stub_root (Path): The dev data root.
@@ -205,9 +195,9 @@ def prune_departed_subjects(stub_root: Path, subjects: List[SampledSubject]) -> 
     sampled = {(s["study_id"], s["subject_id"]) for s in subjects}
     for subject_dir in stub_root.glob("PROTECTED/*/raw/*"):
         study_id = subject_dir.parent.parent.name
-        if subject_dir.is_dir() and (study_id, subject_dir.name) not in sampled:
+        if (study_id, subject_dir.name) not in sampled:
             logger.info(f"Removing departed subject: {subject_dir}")
-            shutil.rmtree(subject_dir)
+            remove_raw_entry(path=subject_dir)
 
 
 def read_study_roster(source_root: Path, study_id: str) -> pd.DataFrame:
@@ -277,20 +267,20 @@ def select_subjects(
     return sorted(sampled, key=lambda s: (s["study_id"], s["subject_id"]))
 
 
-def sync_sample(
+def link_sample(
     source_root: Path,
     stub_root: Path,
     rosters: Dict[str, pd.DataFrame],
     subjects: List[SampledSubject],
 ) -> None:
     """
-    Mirrors each sampled subject's raw/ pipeline inputs and writes rosters filtered to the sample.
+    Links each sampled subject's raw/ folder into the stub; writes rosters filtered to the sample.
 
     Args:
-        source_root (Path): The real PHOENIX root.
+        source_root (Path): The real PHOENIX root, on a read-only mount.
         stub_root (Path): The dev data root to populate.
         rosters (Dict[str, pd.DataFrame]): Each study's metadata, keyed by study ID.
-        subjects (List[SampledSubject]): The subjects to mirror.
+        subjects (List[SampledSubject]): The subjects to link.
     """
     for study_id, roster in rosters.items():
         study_subjects = {s["subject_id"] for s in subjects if s["study_id"] == study_id}
@@ -300,30 +290,17 @@ def sync_sample(
         study_dir.mkdir(parents=True, exist_ok=True)
         filtered.to_csv(study_dir / f"{study_id}_metadata.csv", index=False)
 
-    with utils.get_progress_bar() as progress:
-        task = progress.add_task("Syncing subjects...", total=len(subjects))
-        for subject in subjects:
-            relative = Path("PROTECTED", subject["study_id"], "raw", subject["subject_id"])
-            if (source_root / relative).is_dir():
-                (stub_root / relative).mkdir(parents=True, exist_ok=True)
-                # -a keeps mtimes (date fallback may read them) and skips unchanged files
-                subprocess.run(
-                    [
-                        "rsync",
-                        "-a",
-                        "--delete",
-                        "--delete-excluded",
-                        "--prune-empty-dirs",
-                        *RAW_INPUT_FILTERS,
-                        f"{source_root / relative}/",
-                        f"{stub_root / relative}/",
-                    ],
-                    check=True,
-                )
-            else:
-                logger.warning(f"No raw directory for {relative}; skipping.")
-                shutil.rmtree(stub_root / relative, ignore_errors=True)
-            progress.update(task, advance=1)
+    for subject in subjects:
+        relative = Path("PROTECTED", subject["study_id"], "raw", subject["subject_id"])
+        source, link = source_root / relative, stub_root / relative
+        if link.is_symlink() and link.readlink() == source:
+            continue
+        remove_raw_entry(path=link)
+        if source.is_dir():
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(source, target_is_directory=True)
+        else:
+            logger.warning(f"No raw directory for {relative}; skipping.")
 
     # Data dictionary read by 6_import_data_dictionary.py
     data_dictionary = Path("GENERAL", "redcap_metadata.csv")
@@ -482,7 +459,6 @@ if __name__ == "__main__":
         help=f"Share of subjects to sample (default {SAMPLE_FRACTION}).",
     )
     args = parser.parse_args()
-    rerun_as_root()
 
     if args.config:
         config_file = Path(args.config).resolve()
@@ -498,6 +474,7 @@ if __name__ == "__main__":
     source_root = Path(utils.config(config_file, section="dev_root")["source_root"])
     stub_root = orchestrator.get_data_root(config_file=config_file)
     check_roots_are_separate(source_root=source_root, stub_root=stub_root)
+    check_source_is_read_only(source_root=source_root)
 
     studies = orchestrator.get_studies(config_file=config_file)
     rosters = {
@@ -511,34 +488,25 @@ if __name__ == "__main__":
     logger.info(f"Selected {len(subjects)} subjects ({n_problem} with problems).")
 
     check_stub_is_ours(stub_root=stub_root)
-    created_parents = [parent for parent in stub_root.parents if not parent.exists()]
-    try:
-        write_manifest(
-            stub_root=stub_root,
-            subjects=subjects,
-            fraction=args.fraction,
-            complete=False,
-        )
-        prune_departed_subjects(stub_root=stub_root, subjects=subjects)
-        sync_sample(
-            source_root=source_root,
-            stub_root=stub_root,
-            rosters=rosters,
-            subjects=subjects,
-        )
-        copy_sample_records(config_file=config_file, subjects=subjects)
-        copy_resolution_tables(config_file=config_file)
-        write_manifest(
-            stub_root=stub_root,
-            subjects=subjects,
-            fraction=args.fraction,
-            complete=True,
-        )
-    finally:
-        if stub_root.exists():
-            return_ownership(
-                stub_root=stub_root,
-                created_parents=created_parents,
-                owner_of=config_file,
-            )
+    write_manifest(
+        stub_root=stub_root,
+        subjects=subjects,
+        fraction=args.fraction,
+        complete=False,
+    )
+    prune_departed_subjects(stub_root=stub_root, subjects=subjects)
+    link_sample(
+        source_root=source_root,
+        stub_root=stub_root,
+        rosters=rosters,
+        subjects=subjects,
+    )
+    copy_sample_records(config_file=config_file, subjects=subjects)
+    copy_resolution_tables(config_file=config_file)
+    write_manifest(
+        stub_root=stub_root,
+        subjects=subjects,
+        fraction=args.fraction,
+        complete=True,
+    )
     logger.info(f"Synced stub root at {stub_root}")
