@@ -3,19 +3,10 @@
 Runs the ProNET AMPSCZ crawlers in sequence against a single config file.
 
 Each crawler below currently runs as its own independent cron entry. This
-just chains the same scripts, in their dependency order (subjects before
-interviews/journals before form data before expected interviews), stopping
-at the first failure instead of letting downstream stages run against stale
-or incomplete data.
-
-Each stage runs as its own subprocess rather than being imported in-process:
-every crawler script does its own module-level logging setup (logging.
-basicConfig) and sys.path bootstrap, so importing several of them into one
-process risks duplicate/conflicting logging handlers. A fresh process per
-stage also matches how these already run under cron today.
+just chains the same scripts, in their dependency order, stopping at the first
+failure instead of letting downstream stages run against stale or incomplete data.
 """
 
-import subprocess
 import sys
 from pathlib import Path
 
@@ -38,7 +29,8 @@ import logging
 
 from rich.logging import RichHandler
 
-from pipeline.helpers import db, utils
+from pipeline import constants
+from pipeline.helpers import db, sequence, utils
 
 MODULE_NAME = "run_pronet_crawlers"
 
@@ -51,41 +43,6 @@ logargs = {
 logging.basicConfig(**logargs)
 
 console = utils.get_console()
-
-CRAWLERS_DIR = Path(__file__).resolve().parent
-
-CRAWLER_SCRIPTS = [
-    CRAWLERS_DIR / "1_import_study_metadata.py",
-    CRAWLERS_DIR / "2_import_interview_files.py",
-    CRAWLERS_DIR / "3_import_transcripts.py",
-    CRAWLERS_DIR / "4_import_audio_journals.py",
-    CRAWLERS_DIR / "5_import_journal_transcripts.py",
-    CRAWLERS_DIR / "6_import_data_dictionary.py",
-    CRAWLERS_DIR / "pronet" / "7_import_form_data.py",
-    CRAWLERS_DIR / "8_import_expected_interviews.py",
-]
-
-
-def run_crawler(script_path: Path, config_file: Path) -> int:
-    """
-    Runs a single crawler script as a subprocess against config_file.
-
-    Args:
-        script_path (Path): The crawler script to run.
-        config_file (Path): The config file to pass to it via -c.
-
-    Returns:
-        int: The subprocess's exit code.
-    """
-    logger.info(f"[bold cyan]Running {script_path.name}...", extra={"markup": True})
-
-    result = subprocess.run(
-        [sys.executable, str(script_path), "-c", str(config_file)],
-        check=False,
-    )
-
-    return result.returncode
-
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(
@@ -109,30 +66,25 @@ if __name__ == "__main__":
     console.rule(f"[bold red]{MODULE_NAME}")
     logger.info(f"Using config file: {config_file}")
 
-    for script_path in CRAWLER_SCRIPTS:
-        if not script_path.exists():
-            logger.error(f"[bold red]Crawler script not found: {script_path}")
-            sys.exit(1)
-
-        returncode = run_crawler(script_path=script_path, config_file=config_file)
-
-        if returncode != 0:
-            logger.error(
-                f"[bold red]{script_path.name} failed (exit code {returncode}); "
-                f"stopping before running downstream crawlers.",
-                extra={"markup": True},
-            )
-            db.record_failure(
-                config_file=config_file,
-                stage=MODULE_NAME,
-                error_code="crawler_stage_failed",
-                identifier=script_path.stem,
-                error=f"{script_path.name} exited with code {returncode}",
-                identifier_type="batch",
-            )
-            sys.exit(returncode)
-
-        logger.info(f"[bold green]{script_path.name} completed.", extra={"markup": True})
+    failure = sequence.run_in_sequence(
+        scripts=constants.PRONET_CRAWLER_SCRIPTS, config_file=config_file
+    )
+    if failure is not None:
+        script_path, returncode = failure
+        logger.error(
+            f"[bold red]{script_path.name} failed (exit code {returncode}); "
+            f"stopping before running downstream crawlers.",
+            extra={"markup": True},
+        )
+        db.record_failure(
+            config_file=config_file,
+            stage=MODULE_NAME,
+            error_code="crawler_stage_failed",
+            identifier=script_path.stem,
+            error=f"{script_path.name} exited with code {returncode}",
+            identifier_type="batch",
+        )
+        sys.exit(returncode)
 
     logger.info(
         "[bold green]All ProNET crawlers completed successfully.",

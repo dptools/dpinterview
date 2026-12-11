@@ -15,6 +15,37 @@ DATA_PATH = REPO_ROOT / "data"
 FAU_METRICS_PT_CACHE = DATA_PATH / "metrics_cache_subject.csv"
 FAU_METRICS_INT_CACHE = DATA_PATH / "metrics_cache_interviewer.csv"
 
+# ProNET AMPSCZ crawlers, in dependency order: subjects, then files, then form data,
+# then the expected interviews built from it
+PRONET_CRAWLERS_DIR = REPO_ROOT / "pipeline" / "crawlers" / "study_specific" / "ampscz"
+PRONET_CRAWLER_SCRIPTS = [
+    PRONET_CRAWLERS_DIR / "1_import_study_metadata.py",
+    PRONET_CRAWLERS_DIR / "2_import_interview_files.py",
+    PRONET_CRAWLERS_DIR / "3_import_transcripts.py",
+    PRONET_CRAWLERS_DIR / "4_import_audio_journals.py",
+    PRONET_CRAWLERS_DIR / "5_import_journal_transcripts.py",
+    PRONET_CRAWLERS_DIR / "6_import_data_dictionary.py",
+    PRONET_CRAWLERS_DIR / "pronet" / "7_import_form_data.py",
+    PRONET_CRAWLERS_DIR / "8_import_expected_interviews.py",
+]
+
+# One pass from raw files to imported transcripts, in prod's cron order compressed: crawl,
+# audio QC, TranscribeMe push and pull, redaction, then re-import the delivered transcripts
+PRONET_TRANSCRIPTION_DIR = (
+    REPO_ROOT / "pipeline" / "runners" / "study_specific" / "ampscz" / "transcription"
+)
+PRONET_CYCLE_SCRIPTS = [
+    *PRONET_CRAWLER_SCRIPTS,
+    PRONET_TRANSCRIPTION_DIR / "interviews" / "21_qc_interview_audio.py",
+    PRONET_TRANSCRIPTION_DIR / "journals" / "21_qc_audio_journal.py",
+    PRONET_TRANSCRIPTION_DIR / "interviews" / "22_transcribeme_push_interview_audio.py",
+    PRONET_TRANSCRIPTION_DIR / "journals" / "22_transcribeme_push_journals.py",
+    PRONET_TRANSCRIPTION_DIR / "25_transcribeme_pull.py",
+    PRONET_TRANSCRIPTION_DIR / "26_redact_transcripts.py",
+    PRONET_CRAWLERS_DIR / "3_import_transcripts.py",
+    PRONET_CRAWLERS_DIR / "5_import_journal_transcripts.py",
+]
+
 # Numbers
 NUM_FRAMES = 15
 
