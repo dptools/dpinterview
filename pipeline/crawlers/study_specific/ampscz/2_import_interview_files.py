@@ -247,7 +247,9 @@ def is_combined_audio(audio_file: Path) -> bool:
 
 def choose_session_recordings(raw_path: Path) -> Union[List[Path], str]:
     """
-    Picks the recordings that stand for a raw path's session: its videos, else its combined audio.
+    Picks the recordings that stand for a raw path's session.
+
+    A loose file stands for itself; a folder, for its videos, else its combined audio.
 
     Args:
         raw_path (Path): A loose media file or an undated interview folder.
@@ -256,13 +258,13 @@ def choose_session_recordings(raw_path: Path) -> Union[List[Path], str]:
         Union[List[Path], str]: The recordings, or why none can stand for a single session.
     """
     if raw_path.is_file():
-        media = [raw_path]
-    else:
-        # Top-level recordings stand for the folder, as for timestamped folders
-        media_dir = find_media_dir(raw_path)
-        if not isinstance(media_dir, Path):
-            return media_dir
-        media = list_media_files(media_dir)
+        return [raw_path]
+
+    # Top-level recordings stand for the folder, as for timestamped folders
+    media_dir = find_media_dir(raw_path)
+    if not isinstance(media_dir, Path):
+        return media_dir
+    media = list_media_files(media_dir)
 
     videos = [f for f in media if f.suffix.lower() == ".mp4"]
     if videos:
