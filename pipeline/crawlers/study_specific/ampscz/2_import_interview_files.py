@@ -179,6 +179,43 @@ def catogorize_audio_files(
     return files
 
 
+def fill_missing_combined(
+    audio_by_role: Dict[str, List[Path]], video_files: List[Path]
+) -> Dict[str, List[Path]]:
+    """
+    Names a stand-in combined recording for a folder with a video but no recognised one:
+    its only .m4a outside 'Audio Record' (sites rename Zoom's, often with the subject ID),
+    or, with no such .m4a, its only video, as a loose .mp4 part already is.
+
+    Args:
+        audio_by_role (Dict[str, List[Path]]): Audio files by role, from catogorize_audio_files.
+        video_files (List[Path]): The folder's videos.
+
+    Returns:
+        Dict[str, List[Path]]: The roles, with any stand-in moved or added to 'combined'.
+    """
+    if audio_by_role["combined"] or not video_files:
+        return audio_by_role
+
+    outside_audio_record = [
+        f for role_files in audio_by_role.values() for f in role_files
+        if "Audio Record" not in f.parts
+    ]
+    if len(outside_audio_record) == 1:
+        stand_in = outside_audio_record[0]
+    elif not outside_audio_record and len(video_files) == 1:
+        stand_in = video_files[0]
+    else:
+        return audio_by_role
+
+    filled = {
+        role: [f for f in role_files if f != stand_in]
+        for role, role_files in audio_by_role.items()
+    }
+    filled["combined"] = [stand_in]
+    return filled
+
+
 def list_media_files(directory: Path) -> List[Path]:
     """
     Lists the recordings directly in a directory and in its 'Audio Record' subdirectory.
@@ -369,19 +406,26 @@ def fetch_interview_files(
         return interview_files
 
     files = list_media_files(media_dir)
-    audio_files = [f for f in files if f.suffix.lower() == ".m4a"]
-    video_files = [f for f in files if f.suffix.lower() == ".mp4"]
+    # Some sites save Zoom's combined audio in an mp4 container, as audio<digits>.mp4
+    audio_files = [
+        f for f in files
+        if f.suffix.lower() == ".m4a"
+        or (f.suffix.lower() == ".mp4" and is_combined_audio(f))
+    ]
+    video_files = [f for f in files if f not in audio_files]
 
-    categorized_audio_files = catogorize_audio_files(
-        audio_files=audio_files, subject_id=subject_id
+    audio_by_role = fill_missing_combined(
+        audio_by_role=catogorize_audio_files(audio_files=audio_files, subject_id=subject_id),
+        video_files=video_files,
     )
 
-    # Add the audio files
-    for tag, audio_files in categorized_audio_files.items():
-        for audio_file in audio_files:
-            tags = f"audio,{tag}"
+    for role, role_files in audio_by_role.items():
+        for audio_file in role_files:
+            tags = f"audio,{role}"
             if "Audio Record" in audio_file.parts:
                 tags += ",diarized"
+            if audio_file in video_files:
+                tags += ",video"
             interview_file = InterviewFile(
                 interview_path=interview_path,
                 interview_file=audio_file,
@@ -389,7 +433,10 @@ def fetch_interview_files(
             )
             interview_files.append(interview_file)
 
+    tagged_as_audio = {f for role_files in audio_by_role.values() for f in role_files}
     for video_file in video_files:
+        if video_file in tagged_as_audio:
+            continue
         interview_file = InterviewFile(
             interview_path=interview_path, interview_file=video_file, tags="video"
         )
