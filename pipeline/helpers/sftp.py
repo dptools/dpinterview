@@ -3,8 +3,9 @@ SFTP Helper Functions
 """
 
 import logging
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Iterator
 
 import paramiko
 
@@ -36,6 +37,37 @@ def get_sftp_credentials(
         credentials = db_params
 
     return credentials
+
+
+@contextmanager
+def open_sftp_client(
+    config_file: Path, sftp_credentials_name: str = "transcribeme_sftp"
+) -> Iterator[paramiko.SFTPClient]:
+    """
+    Opens an SFTP session using the credentials named in the configuration file.
+
+    Args:
+        config_file (Path): The path to the configuration file.
+        sftp_credentials_name (str): The config section holding the credentials.
+
+    Returns:
+        Iterator[paramiko.SFTPClient]: The open client, closed on exit.
+    """
+    credentials = get_sftp_credentials(
+        config_file=config_file, sftp_credentials_name=sftp_credentials_name
+    )
+    with paramiko.SSHClient() as ssh:
+        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        ssh.connect(
+            hostname=credentials["hostname"],
+            username=credentials["username"],
+            password=credentials["password"],
+            port=int(credentials["port"]),
+            look_for_keys=False,
+            timeout=120,
+        )
+        with ssh.open_sftp() as sftp_client:
+            yield sftp_client
 
 
 def sftp_upload_file(

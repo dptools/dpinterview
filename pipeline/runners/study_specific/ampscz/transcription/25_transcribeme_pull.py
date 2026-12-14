@@ -140,38 +140,19 @@ def get_files_awaiting_download(config_file: Path) -> List[Path]:
     Returns:
         List[Path]: List of remote paths to the files awaiting download.
     """
-    sftp_credentials = sftp.get_sftp_credentials(
-        config_file=config_file, sftp_credentials_name="transcribeme_sftp"
-    )
     config_params = utils.config(config_file, section="general")
-    # sftp_hostname = sftp_credentials["hostname"]
-    # sftp_username = sftp_credentials["username"]
-    # sftp_password = sftp_credentials["password"]
-    # sftp_port = int(sftp_credentials["port"])
 
     awaiting_downloads: List[Path] = []
-    with paramiko.SSHClient() as ssh:
-        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-        ssh.connect(
-            # hostname=sftp_hostname,
-            # username=sftp_username,
-            # password=sftp_password,
-            # port=sftp_port,
-            look_for_keys=False,
-            timeout=120,
-            **sftp_credentials,  # type: ignore[call-arg]
-        )
+    with sftp.open_sftp_client(config_file=config_file) as sftp_client:
+        sftp_client.chdir(str(get_transcribeme_output_root(config_params)))
 
-        with ssh.open_sftp() as sftp_client:
-            sftp_client.chdir(str(get_transcribeme_output_root(config_params)))
+        # List all files in the directory
+        files = sftp_client.listdir()
 
-            # List all files in the directory
-            files = sftp_client.listdir()
+        # Filter files that end with .txt and cast to Path
+        txt_files = [Path(f) for f in files if f.endswith(".txt")]
 
-            # Filter files that end with .txt and cast to Path
-            txt_files = [Path(f) for f in files if f.endswith(".txt")]
-
-            awaiting_downloads.extend(txt_files)
+        awaiting_downloads.extend(txt_files)
 
     return awaiting_downloads
 
@@ -301,16 +282,6 @@ if __name__ == "__main__":
                 transcribeme_output_root / archive_directory / transcript_file_name
             )
 
-            sftp_credentials = sftp.get_sftp_credentials(
-                config_file=config_file, sftp_credentials_name="transcribeme_sftp"
-            )
-            # sftp_hostname = sftp_credentials["hostname"]
-            # sftp_username = sftp_credentials["username"]
-            # sftp_password = sftp_credentials["password"]
-            # sftp_port = int(sftp_credentials["port"])
-
-            # logger.debug(f"Connecting to SFTP server {sftp_hostname}...")
-
             # Exponential backoff for SSH connection
             # Retry connecting to the SFTP server if the connection fails
             connected: bool = False
@@ -318,40 +289,29 @@ if __name__ == "__main__":
 
             while connected is False:
                 try:
-                    with paramiko.SSHClient() as ssh:
-                        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-                        ssh.connect(
-                            # hostname=sftp_hostname,
-                            # username=sftp_username,
-                            # password=sftp_password,
-                            # port=sftp_port,
-                            look_for_keys=False,
-                            timeout=120,
-                            **sftp_credentials,  # type: ignore[call-arg]
-                        )
+                    with sftp.open_sftp_client(config_file=config_file) as sftp_client:
                         connected = True
 
                         with Timer() as timer:
-                            with ssh.open_sftp() as sftp_client:
-                                logger.info(
-                                    f"Downloading [remote] {transcript_path} to"
-                                    f"[local] {transcription_destination_path}"
-                                )
-                                sftp.sftp_download_file(
-                                    sftp_client,
-                                    transcript_path,
-                                    transcription_destination_path,
-                                )
-                                logger.info(
-                                    f"[remote] Moving {transcript_path} to {transcript_archive_path}"
-                                )
-                                sftp.sftp_move_file(
-                                    sftp_client,
-                                    transcript_path,
-                                    transcript_archive_path,
-                                )
-                                logger.info(f"[remote] Deleting {sftp_upload_path}")
-                                sftp.sftp_delete_file(sftp_client, sftp_upload_path)
+                            logger.info(
+                                f"Downloading [remote] {transcript_path} to"
+                                f"[local] {transcription_destination_path}"
+                            )
+                            sftp.sftp_download_file(
+                                sftp_client,
+                                transcript_path,
+                                transcription_destination_path,
+                            )
+                            logger.info(
+                                f"[remote] Moving {transcript_path} to {transcript_archive_path}"
+                            )
+                            sftp.sftp_move_file(
+                                sftp_client,
+                                transcript_path,
+                                transcript_archive_path,
+                            )
+                            logger.info(f"[remote] Deleting {sftp_upload_path}")
+                            sftp.sftp_delete_file(sftp_client, sftp_upload_path)
                 except paramiko.SSHException as e:
                     logger.error(
                         f"SSH connection error while pulling transcript "
