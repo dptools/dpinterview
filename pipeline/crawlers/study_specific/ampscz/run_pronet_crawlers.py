@@ -29,7 +29,7 @@ import logging
 
 from rich.logging import RichHandler
 
-from pipeline import constants
+from pipeline.flows import ampscz
 from pipeline.helpers import db, sequence, utils
 
 MODULE_NAME = "run_pronet_crawlers"
@@ -67,7 +67,7 @@ if __name__ == "__main__":
     logger.info(f"Using config file: {config_file}")
 
     failure = sequence.run_in_sequence(
-        scripts=constants.PRONET_CRAWLER_SCRIPTS, config_file=config_file
+        scripts=ampscz.PRONET_CRAWLERS, config_file=config_file
     )
     if failure is not None:
         script_path, returncode = failure
