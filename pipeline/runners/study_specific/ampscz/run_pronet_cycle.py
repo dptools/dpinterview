@@ -2,7 +2,7 @@
 """
 Runs one ProNET AMPSCZ cycle, from crawling raw files to importing transcripts.
 
-Chains the scripts prod runs as separate cron entries (constants.PRONET_CYCLE_SCRIPTS),
+Chains the scripts prod runs as separate cron entries (flows.ampscz.PRONET),
 stopping at the first failure. Meant for dev, where the TranscribeMe stand-in delivers a
 transcript as soon as a file is pushed, so a single pass reaches the transcript import.
 """
@@ -29,7 +29,7 @@ import logging
 
 from rich.logging import RichHandler
 
-from pipeline import constants
+from pipeline.flows import ampscz
 from pipeline.helpers import sequence, utils
 
 MODULE_NAME = "run_pronet_cycle"
@@ -63,7 +63,7 @@ if __name__ == "__main__":
     logger.info(f"Using config file: {config_file}")
 
     failure = sequence.run_in_sequence(
-        scripts=constants.PRONET_CYCLE_SCRIPTS, config_file=config_file
+        scripts=ampscz.PRONET, config_file=config_file
     )
     if failure is not None:
         script_path, returncode = failure
