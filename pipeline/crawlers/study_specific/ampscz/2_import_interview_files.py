@@ -183,37 +183,20 @@ def fill_missing_combined(
     audio_by_role: Dict[str, List[Path]], video_files: List[Path]
 ) -> Dict[str, List[Path]]:
     """
-    Names a stand-in combined recording for a folder with a video but no recognised one:
-    its only .m4a outside 'Audio Record' (sites rename Zoom's, often with the subject ID),
-    or, with no such .m4a, its only video, as a loose .mp4 part already is.
+    Names a folder's only video as its combined recording when no audio file is recognised
+    as one, as a loose .mp4 part already is: a video's audio is the full mix, while a
+    renamed .m4a can be a single speaker's track.
 
     Args:
         audio_by_role (Dict[str, List[Path]]): Audio files by role, from catogorize_audio_files.
         video_files (List[Path]): The folder's videos.
 
     Returns:
-        Dict[str, List[Path]]: The roles, with any stand-in moved or added to 'combined'.
+        Dict[str, List[Path]]: The roles, with the video added to 'combined' if it stands in.
     """
-    if audio_by_role["combined"] or not video_files:
+    if audio_by_role["combined"] or len(video_files) != 1:
         return audio_by_role
-
-    outside_audio_record = [
-        f for role_files in audio_by_role.values() for f in role_files
-        if "Audio Record" not in f.parts
-    ]
-    if len(outside_audio_record) == 1:
-        stand_in = outside_audio_record[0]
-    elif not outside_audio_record and len(video_files) == 1:
-        stand_in = video_files[0]
-    else:
-        return audio_by_role
-
-    filled = {
-        role: [f for f in role_files if f != stand_in]
-        for role, role_files in audio_by_role.items()
-    }
-    filled["combined"] = [stand_in]
-    return filled
+    return {**audio_by_role, "combined": [video_files[0]]}
 
 
 def list_media_files(directory: Path) -> List[Path]:
