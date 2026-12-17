@@ -69,24 +69,19 @@ class PushHold(NamedTuple):
     message: str
 
 
-def get_file_to_process(
-    config_file: Path, study_id: str, skipped_files: List[Path]
-) -> Optional[Tuple[Path, str, str, str, str]]:
+def get_files_to_process(
+    config_file: Path, study_id: str
+) -> List[Tuple[Path, str, str, str, str]]:
     """
-    Get the next file to process from the database.
-
-    This function queries the database for interview audio that have not been
-    transcribed yet.
+    Get the study's QC'd interview audio that has not been pushed yet.
 
     Args:
         config_file (Path): Path to the config file.
         study_id (str): Study ID to filter the audio interviews.
-        skipped_files (List[Path]): WAVs already held this run.
 
     Returns:
-        Optional[Tuple[Path, str, str, str, str]]: A tuple containing the interview path,
-            interview name, interview type, subject ID, and study ID.
-            Returns None if no files are found.
+        List[Tuple[Path, str, str, str, str]]: The WAV path, interview name,
+            interview type, subject ID and study ID of each file, in interview order.
     """
     query = f"""
     SELECT
@@ -106,12 +101,8 @@ def get_file_to_process(
         transcribeme.audio_qc.aqc_source_path NOT IN (
             SELECT transcription_source_path
             FROM transcribeme.transcribeme_push
-        ) AND public.interviews.study_id = '{study_id}' AND
-        transcribeme.audio_qc.aqc_source_path NOT IN (
-            {",".join([f"'{db.santize_string(str(f))}'" for f in skipped_files]) if skipped_files else "''"}
-        )
+        ) AND public.interviews.study_id = '{study_id}'
     ORDER BY public.interviews.interview_name
-    LIMIT 1
     """
 
     result_df = db.execute_sql(
@@ -119,16 +110,16 @@ def get_file_to_process(
         query=query,
     )
 
-    if result_df.empty:
-        return None
-
-    wav_path = Path(result_df.iloc[0]["wav_path"])
-    interview_name = result_df.iloc[0]["interview_name"]
-    interview_type = result_df.iloc[0]["interview_type"]
-    subject_id = result_df.iloc[0]["subject_id"]
-    study_id = result_df.iloc[0]["study_id"]
-
-    return wav_path, interview_name, interview_type, subject_id, study_id
+    return [
+        (
+            Path(row.wav_path),
+            row.interview_name,
+            row.interview_type,
+            row.subject_id,
+            row.study_id,
+        )
+        for row in result_df.itertuples()
+    ]
 
 
 def find_push_hold(config_file: Path, wav_path: Path) -> Optional[PushHold]:
@@ -387,19 +378,13 @@ if __name__ == "__main__":
     COUNTER = 0
 
     logger.info("Starting transcribeme_push_journals loop...", extra={"markup": True})
-    study_id = studies[0]
-    logger.info(f"Using study: {study_id}")
-
-    skipped_files: List[Path] = []
+    # Each study's pending files are fetched once; the hold check below re-queries per file
+    remaining_studies = list(studies)
+    files_to_process: List[Tuple[Path, str, str, str, str]] = []
 
     while True:
-        # Get file to process
-        file_to_process = get_file_to_process(
-            config_file=config_file, study_id=study_id, skipped_files=skipped_files
-        )
-
-        if file_to_process is None:
-            if study_id == studies[-1]:
+        if not files_to_process:
+            if not remaining_studies:
                 # Log if any files were processed
                 if COUNTER > 0:
                     orchestrator.log(
@@ -415,19 +400,21 @@ if __name__ == "__main__":
                     extra={"markup": True},
                 )
                 sys.exit(0)
-            else:
-                study_id = studies[studies.index(study_id) + 1]
-                logger.info(f"Switching to study: {study_id}", extra={"markup": True})
-                continue
+
+            study_id = remaining_studies.pop(0)
+            logger.info(f"Using study: {study_id}", extra={"markup": True})
+            files_to_process = get_files_to_process(
+                config_file=config_file, study_id=study_id
+            )
+            continue
 
         audio_path, interview_name, interview_type, subject_id, study_id = (
-            file_to_process
+            files_to_process.pop(0)
         )
 
         # Never send a recording that was already transcribed under another interview
         hold = find_push_hold(config_file=config_file, wav_path=audio_path)
         if hold is not None:
-            skipped_files.append(audio_path)
             logger.warning(f"Held {audio_path}: {hold.message}")
             db.record_failure(
                 config_file=config_file,
