@@ -282,10 +282,10 @@ def hash_file_worker(params: Tuple[AudioJournal, Path]) -> File:
         params (Tuple[AudioJournal, Path]): A tuple containing the AudioJournal
             and the path to the config file.
     """
-    journal_file, config_file = params
-    with_hash = orchestrator.is_crawler_hashing_required(config_file=config_file)
+    journal_file, _config_file = params
 
-    file = File(file_path=journal_file.aj_path, with_hash=with_hash)
+    # Unhashed until this crawl reuses unchanged files' fingerprints, as the interview crawl does
+    file = File(file_path=journal_file.aj_path, with_hash=False)
     return file
 
 
@@ -305,10 +305,7 @@ def generate_queries(
 
     files: List[File] = []
 
-    if orchestrator.is_crawler_hashing_required(config_file=config_file):
-        logger.info("Hashing files...")
-    else:
-        logger.info("Skipping hashing files...")
+    logger.info("Skipping hashing files...")
 
     params = [(journal, config_file) for journal in journals]
     logger.info(f"Have {len(params)} files to hash")
