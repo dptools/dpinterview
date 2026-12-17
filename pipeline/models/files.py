@@ -5,9 +5,18 @@ File Model
 
 from pathlib import Path
 from datetime import datetime
+from typing import NamedTuple, Optional
 
 from pipeline.helpers import db
 from pipeline.helpers.hash import compute_fingerprint
+
+
+class KnownFingerprint(NamedTuple):
+    """A file's size, mtime and fingerprint as recorded by an earlier crawl."""
+
+    file_size_mb: float
+    m_time: datetime
+    md5: str
 
 
 class File:
@@ -21,13 +30,16 @@ class File:
     def __init__(
         self,
         file_path: Path,
-        with_hash: bool = True
+        with_hash: bool = True,
+        known: Optional[KnownFingerprint] = None,
     ):
         """
         Initialize a File object.
 
         Args:
             file_path (Path): The path to the file.
+            with_hash (bool): Whether to fingerprint the file.
+            known (Optional[KnownFingerprint]): Reused instead of rehashing if size and mtime are unchanged.
         """
         self.file_path = file_path
 
@@ -42,10 +54,16 @@ class File:
 
         self.file_size_mb = file_path.stat().st_size / 1024 / 1024
         self.m_time = datetime.fromtimestamp(file_path.stat().st_mtime)
-        if with_hash:
-            self.md5 = compute_fingerprint(file_path=file_path, hash_type="md5")
-        else:
+        if not with_hash:
             self.md5 = None
+        elif (
+            known is not None
+            and known.file_size_mb == self.file_size_mb
+            and known.m_time == self.m_time
+        ):
+            self.md5 = known.md5
+        else:
+            self.md5 = compute_fingerprint(file_path=file_path, hash_type="md5")
 
     def __str__(self):
         """
