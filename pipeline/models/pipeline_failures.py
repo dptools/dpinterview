@@ -60,6 +60,8 @@ ErrorCode = Literal[
     "llm_prompt_build_failed",
     "llm_language_identification_failed",
     "transcribeme_pull_failed",
+    "already_sent_copy",
+    "fingerprint_missing",
     "interview_not_in_study_list",
     "crawler_stage_failed",
     "other",
