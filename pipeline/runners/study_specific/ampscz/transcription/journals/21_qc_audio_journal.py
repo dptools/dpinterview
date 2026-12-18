@@ -353,12 +353,12 @@ def handle_post_qc(wav_conversion: WavConversion, qc_pass: bool) -> WavConversio
     """
     dest_dir = None
     if qc_pass:
-        passed_dir = wav_conversion.wc_source_path.parent / "pending_audio"
+        passed_dir = wav_conversion.wc_destination_path.parent.parent / "pending_audio"
         if not passed_dir.exists():
             passed_dir.mkdir(parents=True, exist_ok=True)
         dest_dir = passed_dir
     else:
-        failed_dir = wav_conversion.wc_source_path.parent / "rejected_audio"
+        failed_dir = wav_conversion.wc_destination_path.parent.parent / "rejected_audio"
         if not failed_dir.exists():
             failed_dir.mkdir(parents=True, exist_ok=True)
         dest_dir = failed_dir

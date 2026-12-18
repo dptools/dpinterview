@@ -92,7 +92,10 @@ vendor side, the acoustic pipeline, or full-corpus scale.
    uv run python pipeline/scripts/build_dev_root.py
    ```
 
-6. **Run** crawlers and runners from the clone without `-c`; each logs the config it used.
+6. **Run** from the clone without `-c`; each script logs the config it used. One cycle, from
+   crawling to imported transcripts, is `uv run python
+   pipeline/runners/study_specific/ampscz/run_pronet_cycle.py`; it stops at the first failing
+   script. The video and OpenFace runners are not in it.
 
 7. **Dashboard.** Run a second `dpinterview-web` from its dev branch with
    `PG_database=<prod_db>_dev`, on its own port (`npx next start -p 3001`).
