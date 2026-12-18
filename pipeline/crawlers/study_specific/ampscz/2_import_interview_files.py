@@ -94,6 +94,22 @@ class MetadataCandidate(NamedTuple):
     is_video: bool
 
 
+class MetadataSession(NamedTuple):
+    """The metadata-dated paths standing for one day's session, imported together as its parts."""
+
+    members: List[MetadataCandidate]
+
+    @property
+    def interview_day(self) -> int:
+        """The session's day, counted from consent."""
+        return self.members[0].part.interview_day
+
+    @property
+    def metadata_date(self) -> date:
+        """The session's metadata date."""
+        return self.members[0].part.interview_datetime.date()
+
+
 class Rejection(NamedTuple):
     """An undated path the metadata tier could not match, with the failure to record."""
 
@@ -502,6 +518,19 @@ def parse_name_datetime(name: str) -> Tuple[Optional[date], Optional[time]]:
     return name_date, name_time
 
 
+def is_set_aside(name: str) -> bool:
+    """
+    Checks whether staff marked a recording as set aside in its name.
+
+    Args:
+        name (str): A loose file's or folder's name.
+
+    Returns:
+        bool: True if the name holds a set-aside marker, such as 'dummy'.
+    """
+    return any(marker in name.lower() for marker in SET_ASIDE_MARKERS)
+
+
 def parse_timepoint(name: str, subject_id: str) -> Optional[str]:
     """
     Reads the runsheet event a recording's name gives, such as 'screening' or 'month_2'.
@@ -516,7 +545,7 @@ def parse_timepoint(name: str, subject_id: str) -> Optional[str]:
     text = name.lower()
     if Path(text).suffix in MEDIA_SUFFIXES + (".wav",):
         text = Path(text).stem
-    if any(marker in text for marker in SET_ASIDE_MARKERS):
+    if is_set_aside(text):
         return None
     text = text.replace(subject_id.lower(), " ")
     text = NAME_DATE_TIME_PATTERN.sub(" ", text)
@@ -812,93 +841,110 @@ def date_undated_paths(
     return candidates, rejections
 
 
-def pick_session_primaries(
-    candidates: List[MetadataCandidate], taken_days: Set[int]
-) -> Tuple[List[MetadataCandidate], List[Rejection]]:
+def group_same_day_sessions(
+    candidates: List[MetadataCandidate], taken_days: Set[int], subject_id: str
+) -> Tuple[List[MetadataSession], List[Rejection]]:
     """
-    Keeps one recording per metadata day: the only video, else the only audio.
+    Groups the metadata-dated paths into one session per day: its videos, else its audio.
+
+    Set-aside names drop out of a session; a day whose names give different timepoints has none.
 
     Args:
         candidates (List[MetadataCandidate]): The metadata-dated paths.
         taken_days (Set[int]): Days already holding a part dated another way.
+        subject_id (str): The subject ID, removed from names before reading their timepoints.
 
     Returns:
-        Tuple[List[MetadataCandidate], List[Rejection]]: The kept paths, and the rest.
+        Tuple[List[MetadataSession], List[Rejection]]: The sessions, and the paths left out of them.
     """
     by_day: Dict[int, List[MetadataCandidate]] = {}
     for candidate in candidates:
         by_day.setdefault(candidate.part.interview_day, []).append(candidate)
 
-    kept: List[MetadataCandidate] = []
+    sessions: List[MetadataSession] = []
     rejections: List[Rejection] = []
     for interview_day, same_day in by_day.items():
         metadata_date = same_day[0].part.interview_datetime.date()
-        videos = [c for c in same_day if c.is_video]
         if interview_day in taken_days:
             rejections.extend(
                 Rejection(c.undated, "day_taken", f"Metadata date {metadata_date} shares its day with a dated part")
                 for c in same_day
             )
-        elif len(videos) == 1 or (not videos and len(same_day) == 1):
-            primary = videos[0] if videos else same_day[0]
-            kept.append(primary)
-            # Same-day audio beside a video is that session's own audio
+            continue
+
+        videos = [c for c in same_day if c.is_video]
+        members = videos or same_day
+        # Same-day audio beside a video is that session's own audio
+        left_out = [c for c in same_day if not c.is_video] if videos else []
+        if len(members) > 1:
+            left_out += [c for c in members if is_set_aside(c.undated.path.name)]
+            members = [c for c in members if not is_set_aside(c.undated.path.name)]
+        if not members:
             rejections.extend(
-                Rejection(c.undated, "day_taken", f"Metadata date {metadata_date} is {primary.undated.path.name}'s session")
-                for c in same_day if c is not primary
-            )
-        else:
-            rejections.extend(
-                Rejection(
-                    c.undated,
-                    c.undated.error_code,
-                    f"{len(same_day)} recordings date to {metadata_date}; cannot choose one",
-                    metadata_date,
-                )
+                Rejection(c.undated, c.undated.error_code, (
+                    f"{len(same_day)} recordings date to {metadata_date}, all set aside by name"
+                ), metadata_date)
                 for c in same_day
             )
-    return kept, rejections
+            continue
+
+        timepoints = sorted({parse_timepoint(c.undated.path.name, subject_id) for c in members} - {None})
+        if len(timepoints) > 1:
+            rejections.extend(
+                Rejection(c.undated, c.undated.error_code, (
+                    f"{len(members)} recordings date to {metadata_date} but name different "
+                    f"timepoints: {', '.join(timepoints)}"
+                ), metadata_date)
+                for c in same_day
+            )
+            continue
+
+        sessions.append(MetadataSession(members))
+        rejections.extend(
+            Rejection(c.undated, "day_taken", f"Metadata date {metadata_date} is {members[0].undated.path.name}'s session")
+            for c in left_out
+        )
+    return sessions, rejections
 
 
 def match_to_entries(
-    candidates: List[MetadataCandidate], unclaimed_days: List[int]
-) -> Tuple[List[MetadataCandidate], List[Rejection]]:
+    sessions: List[MetadataSession], unclaimed_days: List[int]
+) -> Tuple[List[MetadataSession], List[Rejection]]:
     """
-    Matches each path to the one unclaimed runsheet entry near its metadata date.
+    Matches each session to the one unclaimed runsheet entry near its metadata date.
 
     Args:
-        candidates (List[MetadataCandidate]): One path per metadata day.
+        sessions (List[MetadataSession]): One session per metadata day.
         unclaimed_days (List[int]): Runsheet entry days no dated part covers.
 
     Returns:
-        Tuple[List[MetadataCandidate], List[Rejection]]: Paths with an entry to themselves, and the rest.
+        Tuple[List[MetadataSession], List[Rejection]]: Sessions with an entry to themselves, and the rest.
     """
     nearby = [
-        [d for d in unclaimed_days if abs(d - c.part.interview_day) <= RUNSHEET_MATCH_WINDOW_DAYS]
-        for c in candidates
+        [d for d in unclaimed_days if abs(d - s.interview_day) <= RUNSHEET_MATCH_WINDOW_DAYS]
+        for s in sessions
     ]
     claims = Counter(days[0] for days in nearby if len(days) == 1)
 
-    matched: List[MetadataCandidate] = []
+    matched: List[MetadataSession] = []
     rejections: List[Rejection] = []
-    for candidate, days in zip(candidates, nearby):
-        metadata_date = candidate.part.interview_datetime.date()
-        code = candidate.undated.error_code
+    for session, days in zip(sessions, nearby):
+        metadata_date = session.metadata_date
         if not days:
-            rejections.append(Rejection(candidate.undated, code, (
+            detail = (
                 f"Metadata date {metadata_date} has no unmatched runsheet entry "
                 f"within {RUNSHEET_MATCH_WINDOW_DAYS} day(s)"
-            ), metadata_date))
+            )
         elif len(days) > 1:
-            rejections.append(Rejection(candidate.undated, code, (
-                f"Metadata date {metadata_date} is near {len(days)} runsheet entries"
-            ), metadata_date))
+            detail = f"Metadata date {metadata_date} is near {len(days)} runsheet entries"
         elif claims[days[0]] > 1:
-            rejections.append(Rejection(candidate.undated, code, (
-                f"Metadata date {metadata_date} shares its runsheet entry with another recording"
-            ), metadata_date))
+            detail = f"Metadata date {metadata_date} shares its runsheet entry with another recording"
         else:
-            matched.append(candidate)
+            matched.append(session)
+            continue
+        rejections.extend(
+            Rejection(c.undated, c.undated.error_code, detail, metadata_date) for c in session.members
+        )
     return matched, rejections
 
 
@@ -968,8 +1014,8 @@ def match_undated_paths(
     consent_date: datetime,
 ) -> List[InterviewParts]:
     """
-    Builds parts for undated folders and loose files that land alone on a runsheet entry no
-    other part covers: by their recordings' metadata date, else by the timepoint in their name.
+    Builds parts for undated folders and loose files that land on a runsheet entry no other part
+    covers: as one day's session by metadata date, else alone by the timepoint in their name.
 
     Args:
         config_file (Path): The path to the configuration file.
@@ -990,7 +1036,7 @@ def match_undated_paths(
         if not any(abs(e.day - p.interview_day) <= RUNSHEET_CLAIM_WINDOW_DAYS for p in dated_parts)
     ]
 
-    matched: List[MetadataCandidate] = []
+    matched: List[MetadataSession] = []
     timepoint_matched: List[TimepointCandidate] = []
     if not unclaimed_entries:
         # Nothing to fill, so skip probing entirely
@@ -1012,11 +1058,13 @@ def match_undated_paths(
             f"{subject_id}: Read metadata for {len(undated_paths)} undated "
             f"{interview_type.value} path(s) in {(datetime.now() - started).total_seconds():.1f}s"
         )
-        primaries, same_day_rejections = pick_session_primaries(
-            candidates=candidates, taken_days={p.interview_day for p in dated_parts}
+        sessions, same_day_rejections = group_same_day_sessions(
+            candidates=candidates,
+            taken_days={p.interview_day for p in dated_parts},
+            subject_id=subject_id,
         )
         matched, entry_rejections = match_to_entries(
-            candidates=primaries, unclaimed_days=[e.day for e in unclaimed_entries]
+            sessions=sessions, unclaimed_days=[e.day for e in unclaimed_entries]
         )
         rejections += same_day_rejections + entry_rejections
 
@@ -1024,17 +1072,16 @@ def match_undated_paths(
         still_unclaimed = [
             e for e in unclaimed_entries
             if not any(
-                abs(e.day - c.part.interview_day) <= RUNSHEET_CLAIM_WINDOW_DAYS for c in matched
+                abs(e.day - s.interview_day) <= RUNSHEET_CLAIM_WINDOW_DAYS for s in matched
             )
         ]
         timepoint_matched, rejections = choose_timepoint_entries(
             rejections=rejections, unclaimed_entries=still_unclaimed, subject_id=subject_id
         )
 
-    for candidate in matched:
-        logger.info(
-            f"{subject_id}: Dated {candidate.undated.path.name} by its metadata, matched to the runsheet"
-        )
+    for session in matched:
+        names = ", ".join(c.undated.path.name for c in session.members)
+        logger.info(f"{subject_id}: Dated {names} by metadata as one session, matched to the runsheet")
     timepoint_parts: List[InterviewParts] = []
     for candidate in timepoint_matched:
         logger.info(
@@ -1059,7 +1106,7 @@ def match_undated_paths(
             study_id=study_id,
             subject_id=subject_id,
         )
-    return [c.part for c in matched] + timepoint_parts
+    return [c.part for s in matched for c in s.members] + timepoint_parts
 
 
 def fetch_interviews(
