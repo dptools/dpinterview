@@ -42,7 +42,7 @@ from pipeline import core, orchestrator
 from pipeline.helpers import cli, db, dpdash, ffprobe, utils
 from pipeline.helpers.config import config
 from pipeline.models import datetime_overrides
-from pipeline.models.files import File
+from pipeline.models.files import File, KnownFingerprint
 from pipeline.models.interview_files import InterviewFile
 from pipeline.models.interview_parts import DatetimeSource, InterviewParts
 from pipeline.models.interviews import Interview, InterviewType
@@ -1332,18 +1332,55 @@ def fetch_interviews(
     return interview_parts
 
 
-def hash_file_worker(params: Tuple[InterviewFile, Path]) -> File:
+def fetch_known_fingerprints(
+    config_file: Path, study_id: str
+) -> Dict[str, KnownFingerprint]:
+    """
+    Fetches the fingerprints recorded for a study's interview files by earlier crawls.
+
+    Args:
+        config_file (Path): The path to the configuration file.
+        study_id (str): The study ID.
+
+    Returns:
+        Dict[str, KnownFingerprint]: Recorded size, mtime and fingerprint by file path.
+    """
+    query = f"""
+    SELECT f.file_path, f.file_size_mb, f.m_time, f.md5
+    FROM public.files f
+    JOIN public.interview_files ifl ON ifl.interview_file = f.file_path
+    JOIN public.interview_parts ip ON ip.interview_path = ifl.interview_path
+    JOIN public.interviews i ON i.interview_name = ip.interview_name
+    WHERE i.study_id = '{study_id}' AND f.md5 IS NOT NULL
+    """
+    known_df = db.execute_sql(config_file=config_file, query=query)
+
+    return {
+        row.file_path: KnownFingerprint(
+            file_size_mb=float(row.file_size_mb),
+            m_time=row.m_time.to_pydatetime(),
+            md5=row.md5,
+        )
+        for row in known_df.itertuples()
+    }
+
+
+def hash_file_worker(
+    params: Tuple[InterviewFile, Path, Optional[KnownFingerprint]]
+) -> File:
     """
     Hashes the file and returns a File object.
 
     Args:
-        params (Tuple[InterviewFile, Path]): A tuple containing the InterviewFile
-            and the path to the config file.
+        params (Tuple[InterviewFile, Path, Optional[KnownFingerprint]]): The InterviewFile,
+            the config file, and the file's fingerprint from an earlier crawl, if any.
     """
-    interview_file, config_file = params
+    interview_file, config_file, known = params
     with_hash = orchestrator.is_crawler_hashing_required(config_file=config_file)
 
-    file = File(file_path=interview_file.interview_file, with_hash=with_hash)
+    file = File(
+        file_path=interview_file.interview_file, with_hash=with_hash, known=known
+    )
     return file
 
 
@@ -1352,6 +1389,7 @@ def generate_queries(
     interview_files: List[InterviewFile],
     config_file: Path,
     progress: Progress,
+    known_fingerprints: Dict[str, KnownFingerprint],
 ) -> List[str]:
     """
     Generates the SQL queries to insert the interview files into the database.
@@ -1361,16 +1399,26 @@ def generate_queries(
         interview_files (List[InterviewFile]): A list of InterviewFile objects.
         config_file (Path): The path to the configuration file.
         progress (Progress): The progress bar.
+        known_fingerprints (Dict[str, KnownFingerprint]): Earlier fingerprints by file path.
     """
 
     files: List[File] = []
 
     if orchestrator.is_crawler_hashing_required(config_file=config_file):
-        logger.info("Hashing files...")
+        logger.info(
+            f"Hashing files ({len(known_fingerprints)} have a fingerprint from an earlier crawl)..."
+        )
     else:
         logger.info("Skipping hashing files...")
 
-    params = [(interview_file, config_file) for interview_file in interview_files]
+    params = [
+        (
+            interview_file,
+            config_file,
+            known_fingerprints.get(str(interview_file.interview_file)),
+        )
+        for interview_file in interview_files
+    ]
 
     num_processes = multiprocessing.cpu_count() / 2
     logger.info(f"Using {num_processes} processes")
@@ -1470,6 +1518,9 @@ def import_interviews(config_file: Path, study_id: str, progress: Progress) -> N
         interview_files=interview_files,
         config_file=config_file,
         progress=progress,
+        known_fingerprints=fetch_known_fingerprints(
+            config_file=config_file, study_id=study_id
+        ),
     )
 
     # Execute the SQL queries

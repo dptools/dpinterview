@@ -36,7 +36,7 @@ from rich.progress import Progress
 from pipeline import core, orchestrator
 from pipeline.helpers import cli, db, dpdash, utils
 from pipeline.models.audio_journals import AudioJournal
-from pipeline.models.files import File
+from pipeline.models.files import File, KnownFingerprint
 from pipeline.models.subjects import Subject
 
 MODULE_NAME = "import_audio_journals"
@@ -274,18 +274,51 @@ def fetch_journals(
     return sorted_journals
 
 
-def hash_file_worker(params: Tuple[AudioJournal, Path]) -> File:
+def fetch_known_fingerprints(
+    config_file: Path, study_id: str
+) -> Dict[str, KnownFingerprint]:
+    """
+    Fetches the fingerprints recorded for a study's audio journals by earlier crawls.
+
+    Args:
+        config_file (Path): The path to the configuration file.
+        study_id (str): The study ID.
+
+    Returns:
+        Dict[str, KnownFingerprint]: Recorded size, mtime and fingerprint by file path.
+    """
+    query = f"""
+    SELECT f.file_path, f.file_size_mb, f.m_time, f.md5
+    FROM public.files f
+    JOIN public.audio_journals aj ON aj.aj_path = f.file_path
+    WHERE aj.study_id = '{study_id}' AND f.md5 IS NOT NULL
+    """
+    known_df = db.execute_sql(config_file=config_file, query=query)
+
+    return {
+        row.file_path: KnownFingerprint(
+            file_size_mb=float(row.file_size_mb),
+            m_time=row.m_time.to_pydatetime(),
+            md5=row.md5,
+        )
+        for row in known_df.itertuples()
+    }
+
+
+def hash_file_worker(
+    params: Tuple[AudioJournal, Path, Optional[KnownFingerprint]]
+) -> File:
     """
     Hashes the file and returns a File object.
 
     Args:
-        params (Tuple[AudioJournal, Path]): A tuple containing the AudioJournal
-            and the path to the config file.
+        params (Tuple[AudioJournal, Path, Optional[KnownFingerprint]]): The AudioJournal,
+            the config file, and the file's fingerprint from an earlier crawl, if any.
     """
-    journal_file, config_file = params
+    journal_file, config_file, known = params
     with_hash = orchestrator.is_crawler_hashing_required(config_file=config_file)
 
-    file = File(file_path=journal_file.aj_path, with_hash=with_hash)
+    file = File(file_path=journal_file.aj_path, with_hash=with_hash, known=known)
     return file
 
 
@@ -293,6 +326,7 @@ def generate_queries(
     journals: List[AudioJournal],
     config_file: Path,
     progress: Progress,
+    known_fingerprints: Dict[str, KnownFingerprint],
 ) -> List[str]:
     """
     Generates the SQL queries to insert the interview files into the database.
@@ -301,16 +335,22 @@ def generate_queries(
         journals (List[AudioJournal]): The list of AudioJournal objects.
         config_file (Path): The path to the configuration file.
         progress (Progress): The progress bar.
+        known_fingerprints (Dict[str, KnownFingerprint]): Earlier fingerprints by file path.
     """
 
     files: List[File] = []
 
     if orchestrator.is_crawler_hashing_required(config_file=config_file):
-        logger.info("Hashing files...")
+        logger.info(
+            f"Hashing files ({len(known_fingerprints)} have a fingerprint from an earlier crawl)..."
+        )
     else:
         logger.info("Skipping hashing files...")
 
-    params = [(journal, config_file) for journal in journals]
+    params = [
+        (journal, config_file, known_fingerprints.get(str(journal.aj_path)))
+        for journal in journals
+    ]
     logger.info(f"Have {len(params)} files to hash")
 
     num_processes = multiprocessing.cpu_count() / 2
@@ -382,7 +422,12 @@ def import_journals(config_file: Path, study_id: str, progress: Progress) -> Non
 
     # Generate the SQL queries
     sql_queries = generate_queries(
-        journals=journals, config_file=config_file, progress=progress
+        journals=journals,
+        config_file=config_file,
+        progress=progress,
+        known_fingerprints=fetch_known_fingerprints(
+            config_file=config_file, study_id=study_id
+        ),
     )
 
     # Execute the queries
