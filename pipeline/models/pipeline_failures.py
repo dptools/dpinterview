@@ -47,6 +47,8 @@ IdentifierType = Literal[
 ErrorCode = Literal[
     "datetime_parse",
     "loose_file",
+    "no_media_files",
+    "day_taken",
     "subject_id_parse",
     "filename_parse",
     "consent_date_missing",
@@ -54,6 +56,7 @@ ErrorCode = Literal[
     "db_write_failure",
     "data_dictionary_import_failed",
     "ffprobe_streams_missing",
+    "recording_too_long",
     "openface_datatype_cast_failed",
     "openface_load_failed",
     "decryption_failed",

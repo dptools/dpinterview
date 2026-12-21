@@ -25,7 +25,6 @@ import logging
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
-import paramiko
 from rich.logging import RichHandler
 
 from pipeline import orchestrator
@@ -287,41 +286,22 @@ if __name__ == "__main__":
             study_name=config_params.get("study_root_name", "")
         )
 
-        sftp_credentials = sftp.get_sftp_credentials(
-            config_file=config_file, sftp_credentials_name="transcribeme_sftp"
-        )
-        sftp_hostname = sftp_credentials["hostname"]
-        sftp_username = sftp_credentials["username"]
-        sftp_password = sftp_credentials["password"]
-        sftp_port = int(sftp_credentials["port"])
-
         with Timer() as timer:
-            with paramiko.SSHClient() as ssh:
-                ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-                ssh.connect(
-                    hostname=sftp_hostname,
-                    username=sftp_username,
-                    password=sftp_password,
-                    port=sftp_port,
-                    look_for_keys=False,
-                    timeout=120,
-                )
+            with sftp.open_sftp_client(config_file=config_file) as sftp_client:
+                try:
+                    sftp_client.stat(sftp_upload_path)
+                    logger.warning(
+                        f"File {sftp_upload_path} exists on SFTP server."
+                    )
+                    sys.exit(0)
+                except FileNotFoundError:
+                    logger.info(
+                        f"File {sftp_upload_path} does not exist on SFTP server."
+                    )
 
-                with ssh.open_sftp() as sftp_client:
-                    try:
-                        sftp_client.stat(sftp_upload_path)
-                        logger.warning(
-                            f"File {sftp_upload_path} exists on SFTP server."
-                        )
-                        sys.exit(0)
-                    except FileNotFoundError:
-                        logger.info(
-                            f"File {sftp_upload_path} does not exist on SFTP server."
-                        )
-
-                    # Upload the file
-                    sftp_client.put(journal_path, sftp_upload_path)
-                    logger.info(f"File {sftp_upload_path} uploaded successfully.")
+                # Upload the file
+                sftp_client.put(journal_path, sftp_upload_path)
+                logger.info(f"File {sftp_upload_path} uploaded successfully.")
 
         push_obj = TranscribemePush(
             transcription_source_path=journal_path,
