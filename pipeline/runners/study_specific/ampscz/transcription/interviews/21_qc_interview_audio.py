@@ -22,7 +22,6 @@ except ValueError:
     pass
 
 import argparse
-import json
 import logging
 from datetime import datetime
 from typing import Any, Dict, Optional, Tuple, List
@@ -91,26 +90,6 @@ def frame_rms(y: np.ndarray, frame_length: int, hop_length: int) -> np.ndarray:
             )[0]
         )
     return np.concatenate(blocks)
-
-
-def probe_duration(source_path: Path) -> Optional[float]:
-    """
-    Reads a recording's duration from its container header, without decoding. Never raises.
-
-    Args:
-        source_path (Path): The source recording.
-
-    Returns:
-        Optional[float]: Duration in seconds, or None if ffprobe fails or reports none.
-    """
-    # System ffprobe, matching the system ffmpeg that convert_audio uses here
-    try:
-        result = ffprobe.ffprobe(file_path=source_path)
-        duration = json.loads(result.json).get("format", {}).get("duration")
-        return float(duration) if result.return_code == 0 and duration else None
-    except (ValueError, OSError) as e:
-        logger.warning(f"Could not probe the duration of {source_path}: {e}")
-        return None
 
 
 def qc_audio_file(
@@ -608,7 +587,7 @@ if __name__ == "__main__":
         )
 
         # Flag overlong recordings for staff before spending a conversion on them
-        source_duration = probe_duration(audio_path)
+        source_duration = ffprobe.get_duration(audio_path)
         if source_duration is not None and source_duration > MAX_DURATION_SECONDS:
             skipped_files.append(audio_path)
             logger.warning(
