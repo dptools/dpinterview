@@ -1621,9 +1621,8 @@ def import_interviews(config_file: Path, study_id: str, progress: Progress) -> N
 
 def mark_unique_interviews_as_primary(config_file: Path, study_id: str) -> None:
     """
-    Marks an interview's only usable part as primary, if it has no primary yet; several are left
-    to staff. Parts marked duplicate, or with every file ignored, are not usable, nor are parts
-    holding only single-speaker tracks when the interview has other parts.
+    Marks an interview's only usable part as primary, if it has no primary yet. Parts marked
+    duplicate, or with every file ignored, are not usable; several usable parts are left to staff.
 
     Args:
         config_file (Path): The path to the configuration file.
@@ -1637,34 +1636,26 @@ def mark_unique_interviews_as_primary(config_file: Path, study_id: str) -> None:
     WITH parts AS (
         SELECT
             ip.interview_path, ip.interview_name, ip.interview_day, ip.is_primary,
-            ip.is_duplicate IS TRUE
-                OR BOOL_AND(ifl.ignored IS TRUE) AS set_aside,
-            COALESCE(BOOL_AND(
-                ifl.ignored IS TRUE OR POSITION('diarized' IN ifl.interview_file_tags) > 0
-            ), FALSE) AS speaker_tracks_only,
-            COUNT(*) OVER (PARTITION BY ip.interview_name, ip.interview_day) AS n_parts
+            ip.is_duplicate IS NOT TRUE
+                AND (COUNT(ifl.interview_file) = 0 OR BOOL_OR(ifl.ignored IS NOT TRUE)) AS usable
         FROM public.interview_parts ip
         JOIN public.interviews i ON ip.interview_name = i.interview_name
         LEFT JOIN public.interview_files ifl ON ifl.interview_path = ip.interview_path
         WHERE i.study_id = '{study_id}'
         GROUP BY ip.interview_path
     ),
-    judged AS (
-        SELECT *, NOT set_aside AND (n_parts = 1 OR NOT speaker_tracks_only) AS usable
-        FROM parts
-    ),
     resolvable AS (
         SELECT interview_name, interview_day
-        FROM judged
+        FROM parts
         GROUP BY interview_name, interview_day
         HAVING COUNT(*) FILTER (WHERE usable) = 1
             AND COUNT(*) FILTER (WHERE is_primary) = 0
     )
     UPDATE public.interview_parts ip
     SET is_primary = true
-    FROM judged
+    FROM parts
     JOIN resolvable USING (interview_name, interview_day)
-    WHERE ip.interview_path = judged.interview_path AND judged.usable;
+    WHERE ip.interview_path = parts.interview_path AND parts.usable;
     """
 
     db.execute_queries(config_file=config_file, queries=[query])
