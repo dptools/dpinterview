@@ -346,6 +346,18 @@ def get_file_to_process(
             SELECT wc_source_path
             FROM transcribeme.wav_conversion
         ) AND
+        NOT EXISTS (  -- exclude interviews already sent with another recording
+            SELECT 1
+            FROM transcribeme.transcribeme_push
+            JOIN transcribeme.wav_conversion
+                ON transcribeme.wav_conversion.wc_destination_path =
+                    transcribeme.transcribeme_push.transcription_source_path
+            JOIN public.interview_files sent_files
+                ON sent_files.interview_file = transcribeme.wav_conversion.wc_source_path
+            JOIN public.interview_parts sent_parts
+                ON sent_parts.interview_path = sent_files.interview_path
+            WHERE sent_parts.interview_name = available_audio_files.interview_name
+        ) AND
         available_audio_files.audio_file NOT IN (
             -- exclude skipped files
             {",".join([f"'{db.santize_string(str(f))}'" for f in skipped_files]) if skipped_files else "''"}
@@ -448,6 +460,8 @@ def log_qc_results(
         config_file=config_file,
         queries=[
             wav_file.to_sql(),
+            # A recording staff replaced left its rows on this same WAV path
+            *wav_conversion.clear_replaced_queries(),
             wav_conversion.to_sql(),
             qc.to_sql(),
         ],
