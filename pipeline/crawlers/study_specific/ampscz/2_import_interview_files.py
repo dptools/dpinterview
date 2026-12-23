@@ -145,6 +145,11 @@ logging.basicConfig(**logargs)
 
 console = utils.get_console()
 
+# Zoom's per-speaker names: 'audio<Name><digits>', 'GMT<date>-<time>_Recording_separate1'
+SPEAKER_TRACK_PATTERN = re.compile(
+    r"audio[^\W\d_].*\d{9,}(?: ?\(\d+\))?|GMT\d{8}-\d{6}.*separate.*", re.IGNORECASE
+)
+
 
 def catogorize_audio_files(
     audio_files: List[Path], subject_id: str
@@ -240,7 +245,7 @@ def fill_missing_combined(
 
     Args:
         audio_by_role (Dict[str, List[Path]]): Audio files by role, from catogorize_audio_files.
-        video_files (List[Path]): The folder's videos.
+        video_files (List[Path]): The folder's videos that are not marked ignored.
 
     Returns:
         Dict[str, List[Path]]: The roles, with the video added to 'combined' if it stands in.
@@ -374,8 +379,34 @@ def date_by_recordings(config_file: Path, raw_path: Path) -> Union[Tuple[date, b
     return days.pop(), recordings[0].suffix.lower() == ".mp4"
 
 
+def fetch_ignored_files(config_file: Path, study_id: str) -> Set[Path]:
+    """
+    Fetches a study's interview files that are marked ignored.
+
+    Args:
+        config_file (Path): The path to the configuration file.
+        study_id (str): The study ID.
+
+    Returns:
+        Set[Path]: Paths of the ignored files.
+    """
+    query = f"""
+    SELECT ifl.interview_file
+    FROM public.interview_files ifl
+    JOIN public.interview_parts ip ON ip.interview_path = ifl.interview_path
+    JOIN public.interviews i ON i.interview_name = ip.interview_name
+    WHERE i.study_id = '{study_id}' AND ifl.ignored IS TRUE
+    """
+    ignored_df = db.execute_sql(config_file=config_file, query=query)
+
+    return {Path(row.interview_file) for row in ignored_df.itertuples()}
+
+
 def fetch_interview_files(
-    interview_part: InterviewParts, config_file: Path, study_id: str
+    interview_part: InterviewParts,
+    config_file: Path,
+    study_id: str,
+    ignored_files: Set[Path],
 ) -> List[InterviewFile]:
     """
     Fetches the interview files for a given interview.
@@ -384,6 +415,7 @@ def fetch_interview_files(
         interview (Interview): The interview object.
         config_file (Path): The path to the configuration file.
         study_id (str): The study ID, for ledger context if parsing fails.
+        ignored_files (Set[Path]): Files marked ignored, which cannot stand in as combined audio.
 
     Returns:
         List[InterviewFile]: A list of InterviewFile objects.
@@ -415,8 +447,12 @@ def fetch_interview_files(
     interview_path = interview_part.interview_path
 
     if interview_path.is_file():
-        # A single-file part is the interview's combined recording; an mp4 also carries its video
+        # A single-file part is the interview's combined recording, unless named as one speaker's
+        # track; an mp4 also carries its video
         tags = "audio,combined"
+        if SPEAKER_TRACK_PATTERN.fullmatch(interview_path.stem):
+            role = "participant" if subject_id in interview_path.name else "uncategorized"
+            tags = f"audio,{role},diarized"
         if interview_path.suffix.lower() == ".mp4":
             tags += ",video"
         interview_files.append(
@@ -454,7 +490,7 @@ def fetch_interview_files(
 
     audio_by_role = fill_missing_combined(
         audio_by_role=catogorize_audio_files(audio_files=audio_files, subject_id=subject_id),
-        video_files=video_files,
+        video_files=[f for f in video_files if f not in ignored_files],
     )
 
     for role, role_files in audio_by_role.items():
@@ -1529,6 +1565,7 @@ def import_interviews(config_file: Path, study_id: str, progress: Progress) -> N
     # Get the interview files
     logger.info("Fetching interview files...")
     interview_files: List[InterviewFile] = []
+    ignored_files = fetch_ignored_files(config_file=config_file, study_id=study_id)
 
     interview_counter = 0
     task = progress.add_task("Fetching interview files...", total=len(interview_parts))
@@ -1537,7 +1574,10 @@ def import_interviews(config_file: Path, study_id: str, progress: Progress) -> N
         progress.update(task, advance=1)
         interview_files.extend(
             fetch_interview_files(
-                interview_part=interview_part, config_file=config_file, study_id=study_id
+                interview_part=interview_part,
+                config_file=config_file,
+                study_id=study_id,
+                ignored_files=ignored_files,
             )
         )
     progress.remove_task(task)
@@ -1581,9 +1621,8 @@ def import_interviews(config_file: Path, study_id: str, progress: Progress) -> N
 
 def mark_unique_interviews_as_primary(config_file: Path, study_id: str) -> None:
     """
-    Each interview should have a unique name. If there are unique interviews,
-    mark them as primary. Duplicate interviews will need to be manually
-    resolved.
+    Marks an interview's only usable part as primary, if it has no primary yet. Parts marked
+    duplicate, or with every file ignored, are not usable; several usable parts are left to staff.
 
     Args:
         config_file (Path): The path to the configuration file.
@@ -1592,24 +1631,31 @@ def mark_unique_interviews_as_primary(config_file: Path, study_id: str) -> None:
     Returns:
         None
     """
+    # An existing primary may already be at TranscribeMe, so a second is never added beside it
     query = f"""
-    WITH duplicate_groups AS (
-        SELECT ip.interview_name, ip.interview_day
+    WITH parts AS (
+        SELECT
+            ip.interview_path, ip.interview_name, ip.interview_day, ip.is_primary,
+            ip.is_duplicate IS NOT TRUE
+                AND (COUNT(ifl.interview_file) = 0 OR BOOL_OR(ifl.ignored IS NOT TRUE)) AS usable
         FROM public.interview_parts ip
         JOIN public.interviews i ON ip.interview_name = i.interview_name
+        LEFT JOIN public.interview_files ifl ON ifl.interview_path = ip.interview_path
         WHERE i.study_id = '{study_id}'
-        GROUP BY ip.interview_name, ip.interview_day
-        HAVING COUNT(*) > 1
+        GROUP BY ip.interview_path
+    ),
+    resolvable AS (
+        SELECT interview_name, interview_day
+        FROM parts
+        GROUP BY interview_name, interview_day
+        HAVING COUNT(*) FILTER (WHERE usable) = 1
+            AND COUNT(*) FILTER (WHERE is_primary) = 0
     )
     UPDATE public.interview_parts ip
     SET is_primary = true
-    FROM public.interviews i
-    WHERE ip.interview_name = i.interview_name
-    AND i.study_id = '{study_id}'
-    AND (ip.interview_name, ip.interview_day) NOT IN (
-        SELECT dg.interview_name, dg.interview_day
-        FROM duplicate_groups dg
-    );
+    FROM parts
+    JOIN resolvable USING (interview_name, interview_day)
+    WHERE ip.interview_path = parts.interview_path AND parts.usable;
     """
 
     db.execute_queries(config_file=config_file, queries=[query])
