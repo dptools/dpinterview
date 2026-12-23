@@ -145,6 +145,11 @@ logging.basicConfig(**logargs)
 
 console = utils.get_console()
 
+# Zoom's per-speaker names: 'audio<Name><digits>', 'GMT<date>-<time>_Recording_separate1'
+SPEAKER_TRACK_PATTERN = re.compile(
+    r"audio[^\W\d_].*\d{9,}(?: ?\(\d+\))?|GMT\d{8}-\d{6}.*separate.*", re.IGNORECASE
+)
+
 
 def catogorize_audio_files(
     audio_files: List[Path], subject_id: str
@@ -442,8 +447,10 @@ def fetch_interview_files(
     interview_path = interview_part.interview_path
 
     if interview_path.is_file():
-        # A single-file part is the interview's combined recording; an mp4 also carries its video
-        tags = "audio,combined"
+        # A single-file part is the interview's combined recording, unless named as one speaker's
+        # track; an mp4 also carries its video
+        is_speaker_track = SPEAKER_TRACK_PATTERN.fullmatch(interview_path.stem) is not None
+        tags = "audio,uncategorized" if is_speaker_track else "audio,combined"
         if interview_path.suffix.lower() == ".mp4":
             tags += ",video"
         interview_files.append(
