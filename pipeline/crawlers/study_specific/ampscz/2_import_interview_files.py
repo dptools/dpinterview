@@ -41,6 +41,7 @@ from rich.progress import Progress
 from pipeline import core, orchestrator
 from pipeline.helpers import cli, db, dpdash, ffprobe, utils
 from pipeline.helpers.config import config
+from pipeline.helpers.hash import compute_fingerprint
 from pipeline.models import datetime_overrides
 from pipeline.models.files import File, KnownFingerprint
 from pipeline.models.interview_files import InterviewFile
@@ -245,7 +246,7 @@ def fill_missing_combined(
 
     Args:
         audio_by_role (Dict[str, List[Path]]): Audio files by role, from catogorize_audio_files.
-        video_files (List[Path]): The folder's videos that are not marked ignored.
+        video_files (List[Path]): The folder's distinct videos that are not marked ignored.
 
     Returns:
         Dict[str, List[Path]]: The roles, with the video added to 'combined' if it stands in.
@@ -253,6 +254,29 @@ def fill_missing_combined(
     if audio_by_role["combined"] or len(video_files) != 1:
         return audio_by_role
     return {**audio_by_role, "combined": [video_files[0]]}
+
+
+def drop_video_copies(video_files: List[Path]) -> List[Path]:
+    """
+    Keeps one of each set of identical videos, by size and sampled fingerprint.
+
+    Args:
+        video_files (List[Path]): The videos.
+
+    Returns:
+        List[Path]: The distinct videos; of copies, the first by name.
+    """
+    sizes = {video: video.stat().st_size for video in video_files}
+    n_per_size = Counter(sizes.values())
+
+    distinct: Dict[Tuple[int, str], Path] = {}
+    # By name, so that every crawl keeps the same copy and never sends a second one
+    for video in sorted(video_files):
+        size = sizes[video]
+        # Only videos sharing a size are read
+        fingerprint = compute_fingerprint(video, hash_type="md5") if n_per_size[size] > 1 else ""
+        distinct.setdefault((size, fingerprint), video)
+    return list(distinct.values())
 
 
 def list_media_files(directory: Path) -> List[Path]:
@@ -490,7 +514,7 @@ def fetch_interview_files(
 
     audio_by_role = fill_missing_combined(
         audio_by_role=catogorize_audio_files(audio_files=audio_files, subject_id=subject_id),
-        video_files=[f for f in video_files if f not in ignored_files],
+        video_files=drop_video_copies([f for f in video_files if f not in ignored_files]),
     )
 
     for role, role_files in audio_by_role.items():
