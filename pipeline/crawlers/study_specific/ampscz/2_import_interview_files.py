@@ -152,6 +152,62 @@ SPEAKER_TRACK_PATTERN = re.compile(
 )
 
 
+def is_speaker_track(audio_file: Path) -> bool:
+    """
+    Checks whether a recording's name or folder marks it as one speaker's track.
+
+    Args:
+        audio_file (Path): The recording, loose or in an interview folder.
+
+    Returns:
+        bool: True for Zoom's per-speaker names, an 'Audio Record' folder, or 'interviewer' in the name.
+    """
+    return (
+        "Audio Record" in audio_file.parts
+        or SPEAKER_TRACK_PATTERN.fullmatch(audio_file.stem) is not None
+        or "interviewer" in audio_file.name.lower()
+    )
+
+
+def categorize_lone_recording(recording: Path, subject_id: str) -> str:
+    """
+    Chooses the role of a session's only recording: the combined one, unless it is a speaker's track.
+
+    Args:
+        recording (Path): The recording.
+        subject_id (str): The subject ID.
+
+    Returns:
+        str: 'combined', 'participant', 'interviewer' or 'uncategorized'.
+    """
+    if not is_speaker_track(recording):
+        return "combined"
+    if subject_id in recording.name:
+        return "participant"
+    if "interviewer" in recording.name.lower():
+        return "interviewer"
+    return "uncategorized"
+
+
+def is_only_recording(recording: Path, interview_path: Path) -> bool:
+    """
+    Checks that an interview folder holds no other recording, in any subfolder or as a .wav.
+
+    Args:
+        recording (Path): The recording.
+        interview_path (Path): The raw interview directory.
+
+    Returns:
+        bool: True if no other recording is found.
+    """
+    return not any(
+        f != recording
+        and not f.name.startswith(".")
+        and f.suffix.lower() in MEDIA_SUFFIXES + (".wav",)
+        for f in interview_path.rglob("*")
+    )
+
+
 def catogorize_audio_files(
     audio_files: List[Path], subject_id: str
 ) -> Dict[str, List[Path]]:
@@ -205,12 +261,16 @@ def catogorize_audio_files(
         if (
             last_part.isdigit()
             and unassigned
-            and "Audio Record" not in str(uncategorized_file)
+            and not is_speaker_track(uncategorized_file)
         ):
             unassigned = False
             files["combined"].append(uncategorized_file)
 
-        if len(base_name.split("_")) == 1 and unassigned:
+        if (
+            len(base_name.split("_")) == 1
+            and unassigned
+            and not is_speaker_track(uncategorized_file)
+        ):
             pattern = r"audio\d+"
 
             if re.match(pattern, base_name):
@@ -226,7 +286,7 @@ def catogorize_audio_files(
             files["participant"] = unknown_files
         elif len(files["interviewer"]) == 0:
             files["interviewer"] = unknown_files
-        elif len(files["combined"]) == 0:
+        elif len(files["combined"]) == 0 and not is_speaker_track(unknown_files[0]):
             files["combined"] = unknown_files
         else:
             files["uncategorized"] = unknown_files
@@ -237,23 +297,25 @@ def catogorize_audio_files(
 
 
 def fill_missing_combined(
-    audio_by_role: Dict[str, List[Path]], video_files: List[Path]
+    audio_by_role: Dict[str, List[Path]], video_files: List[Path], ignored_files: Set[Path]
 ) -> Dict[str, List[Path]]:
     """
-    Names a folder's only video as its combined recording when no audio file is recognised
-    as one, as a loose .mp4 part already is: a video's audio is the full mix, while a
-    renamed .m4a can be a single speaker's track.
+    Names a folder's only video as its combined recording when no usable audio file is one,
+    as a loose .mp4 part already is: a video's audio is the full mix, while one of several
+    renamed .m4a files can be a single speaker's track.
 
     Args:
         audio_by_role (Dict[str, List[Path]]): Audio files by role, from catogorize_audio_files.
         video_files (List[Path]): The folder's distinct videos that are not marked ignored.
+        ignored_files (Set[Path]): Files marked ignored, which do not count as combined audio.
 
     Returns:
         Dict[str, List[Path]]: The roles, with the video added to 'combined' if it stands in.
     """
-    if audio_by_role["combined"] or len(video_files) != 1:
+    has_combined = any(f not in ignored_files for f in audio_by_role["combined"])
+    if has_combined or len(video_files) != 1:
         return audio_by_role
-    return {**audio_by_role, "combined": [video_files[0]]}
+    return {**audio_by_role, "combined": [*audio_by_role["combined"], video_files[0]]}
 
 
 def drop_video_copies(video_files: List[Path]) -> List[Path]:
@@ -471,12 +533,10 @@ def fetch_interview_files(
     interview_path = interview_part.interview_path
 
     if interview_path.is_file():
-        # A single-file part is the interview's combined recording, unless named as one speaker's
-        # track; an mp4 also carries its video
-        tags = "audio,combined"
-        if SPEAKER_TRACK_PATTERN.fullmatch(interview_path.stem):
-            role = "participant" if subject_id in interview_path.name else "uncategorized"
-            tags = f"audio,{role},diarized"
+        tags = f"audio,{categorize_lone_recording(interview_path, subject_id)}"
+        if is_speaker_track(interview_path):
+            tags += ",diarized"
+        # An mp4 also carries its video
         if interview_path.suffix.lower() == ".mp4":
             tags += ",video"
         interview_files.append(
@@ -512,15 +572,20 @@ def fetch_interview_files(
     ]
     video_files = [f for f in files if f not in audio_files]
 
-    audio_by_role = fill_missing_combined(
-        audio_by_role=catogorize_audio_files(audio_files=audio_files, subject_id=subject_id),
-        video_files=drop_video_copies([f for f in video_files if f not in ignored_files]),
-    )
+    if len(files) == 1 and audio_files and is_only_recording(files[0], interview_path):
+        # Same rule as a loose file
+        audio_by_role = {categorize_lone_recording(files[0], subject_id): files}
+    else:
+        audio_by_role = fill_missing_combined(
+            audio_by_role=catogorize_audio_files(audio_files=audio_files, subject_id=subject_id),
+            video_files=drop_video_copies([f for f in video_files if f not in ignored_files]),
+            ignored_files=ignored_files,
+        )
 
     for role, role_files in audio_by_role.items():
         for audio_file in role_files:
             tags = f"audio,{role}"
-            if "Audio Record" in audio_file.parts:
+            if is_speaker_track(audio_file):
                 tags += ",diarized"
             if audio_file in video_files:
                 tags += ",video"
