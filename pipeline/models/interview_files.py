@@ -71,7 +71,7 @@ class InterviewFile:
         sql_query = f"""
         UPDATE interview_files
         SET ignored = TRUE
-        WHERE interview_file = '{interview_file}';
+        WHERE interview_file = '{db.santize_string(interview_file)}';
         """
 
         return sql_query

@@ -237,3 +237,32 @@ def convert_audio(
         )
 
     return None
+
+
+def mix_audio(sources: List[Path], target: Path) -> None:
+    """
+    Mixes recordings that start together into one, as long as the longest of them.
+
+    Args:
+        sources (List[Path]): The recordings to mix.
+        target (Path): The path to the output audio file; only appears once complete.
+
+    Returns:
+        None
+    """
+
+    def on_mix_failed():
+        raise RuntimeError("Mixing Failed")
+
+    partial = target.with_name(f"partial_{target.name}")
+    command_array = [FFMPEG_BIN_PATH, "-nostdin", "-y"]
+    for source in sources:
+        command_array += ["-i", str(source)]
+    command_array += [
+        "-filter_complex",
+        f"amix=inputs={len(sources)}:duration=longest",
+        str(partial),
+    ]
+
+    cli.execute_commands(command_array=command_array, on_fail=on_mix_failed)
+    partial.replace(target)

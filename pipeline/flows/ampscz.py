@@ -34,8 +34,10 @@ PRESCIENT_CRAWLERS = [
     CRAWLERS_DIR / "8_import_expected_interviews.py",
 ]
 
-# Audio QC, TranscribeMe push and pull, redaction, then re-import whatever was delivered
+# Speaker-track mixing, audio QC, TranscribeMe push and pull, redaction, then re-import
+# whatever was delivered
 _TRANSCRIPTION = [
+    TRANSCRIPTION_DIR / "interviews" / "20_combine_speaker_tracks.py",
     TRANSCRIPTION_DIR / "interviews" / "21_qc_interview_audio.py",
     TRANSCRIPTION_DIR / "journals" / "21_qc_audio_journal.py",
     TRANSCRIPTION_DIR / "interviews" / "22_transcribeme_push_interview_audio.py",

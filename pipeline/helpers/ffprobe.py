@@ -124,6 +124,26 @@ def get_creation_date(config_file: Optional[Path], file_path: Path) -> Optional[
     return created.astimezone(timezone.utc).date()
 
 
+def get_duration(file_path: Path) -> Optional[float]:
+    """
+    Reads a recording's duration from its container header, without decoding. Never raises.
+
+    Args:
+        file_path (Path): The recording.
+
+    Returns:
+        Optional[float]: Duration in seconds, or None if ffprobe fails or reports none.
+    """
+    # System ffprobe, matching the system ffmpeg that convert_audio uses
+    try:
+        result = ffprobe(file_path=file_path)
+        duration = json.loads(result.json).get("format", {}).get("duration")
+        return float(duration) if result.return_code == 0 and duration else None
+    except (ValueError, OSError) as e:
+        logger.warning(f"Could not probe the duration of {file_path}: {e}")
+        return None
+
+
 def get_metadata(config_file: Optional[Path], file_path_to_process: Path) -> dict:
     """
     Retrieves metadata from a file using ffprobe.
