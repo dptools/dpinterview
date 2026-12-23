@@ -83,7 +83,7 @@ def get_files_to_process(
     config_file: Path, study_id: str
 ) -> List[Tuple[Path, str, str, str, str]]:
     """
-    Get the study's QC'd interview audio that has not been pushed yet.
+    Get the study's QC'd interview audio that has not been pushed yet and that staff still want sent.
 
     Args:
         config_file (Path): Path to the config file.
@@ -107,6 +107,10 @@ def get_files_to_process(
     LEFT JOIN transcribeme.audio_qc ON
         transcribeme.wav_conversion.wc_destination_path = transcribeme.audio_qc.aqc_source_path
     WHERE public.interview_files.interview_file IS NOT NULL AND
+        -- Staff may have changed these since audio QC picked the file
+        public.interview_files.ignored IS NOT TRUE AND
+        public.interview_parts.is_duplicate IS NOT TRUE AND
+        public.interview_parts.is_primary IS TRUE AND
         (transcribeme.audio_qc.aqc_passed IS TRUE OR transcribeme.audio_qc.aqc_override IS TRUE) AND
         transcribeme.audio_qc.aqc_source_path NOT IN (
             SELECT transcription_source_path
