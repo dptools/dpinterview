@@ -240,7 +240,7 @@ def fill_missing_combined(
 
     Args:
         audio_by_role (Dict[str, List[Path]]): Audio files by role, from catogorize_audio_files.
-        video_files (List[Path]): The folder's videos.
+        video_files (List[Path]): The folder's videos that are not marked ignored.
 
     Returns:
         Dict[str, List[Path]]: The roles, with the video added to 'combined' if it stands in.
@@ -374,8 +374,34 @@ def date_by_recordings(config_file: Path, raw_path: Path) -> Union[Tuple[date, b
     return days.pop(), recordings[0].suffix.lower() == ".mp4"
 
 
+def fetch_ignored_files(config_file: Path, study_id: str) -> Set[Path]:
+    """
+    Fetches a study's interview files that are marked ignored.
+
+    Args:
+        config_file (Path): The path to the configuration file.
+        study_id (str): The study ID.
+
+    Returns:
+        Set[Path]: Paths of the ignored files.
+    """
+    query = f"""
+    SELECT ifl.interview_file
+    FROM public.interview_files ifl
+    JOIN public.interview_parts ip ON ip.interview_path = ifl.interview_path
+    JOIN public.interviews i ON i.interview_name = ip.interview_name
+    WHERE i.study_id = '{study_id}' AND ifl.ignored IS TRUE
+    """
+    ignored_df = db.execute_sql(config_file=config_file, query=query)
+
+    return {Path(row.interview_file) for row in ignored_df.itertuples()}
+
+
 def fetch_interview_files(
-    interview_part: InterviewParts, config_file: Path, study_id: str
+    interview_part: InterviewParts,
+    config_file: Path,
+    study_id: str,
+    ignored_files: Set[Path],
 ) -> List[InterviewFile]:
     """
     Fetches the interview files for a given interview.
@@ -384,6 +410,7 @@ def fetch_interview_files(
         interview (Interview): The interview object.
         config_file (Path): The path to the configuration file.
         study_id (str): The study ID, for ledger context if parsing fails.
+        ignored_files (Set[Path]): Files marked ignored, which cannot stand in as combined audio.
 
     Returns:
         List[InterviewFile]: A list of InterviewFile objects.
@@ -454,7 +481,7 @@ def fetch_interview_files(
 
     audio_by_role = fill_missing_combined(
         audio_by_role=catogorize_audio_files(audio_files=audio_files, subject_id=subject_id),
-        video_files=video_files,
+        video_files=[f for f in video_files if f not in ignored_files],
     )
 
     for role, role_files in audio_by_role.items():
@@ -1529,6 +1556,7 @@ def import_interviews(config_file: Path, study_id: str, progress: Progress) -> N
     # Get the interview files
     logger.info("Fetching interview files...")
     interview_files: List[InterviewFile] = []
+    ignored_files = fetch_ignored_files(config_file=config_file, study_id=study_id)
 
     interview_counter = 0
     task = progress.add_task("Fetching interview files...", total=len(interview_parts))
@@ -1537,7 +1565,10 @@ def import_interviews(config_file: Path, study_id: str, progress: Progress) -> N
         progress.update(task, advance=1)
         interview_files.extend(
             fetch_interview_files(
-                interview_part=interview_part, config_file=config_file, study_id=study_id
+                interview_part=interview_part,
+                config_file=config_file,
+                study_id=study_id,
+                ignored_files=ignored_files,
             )
         )
     progress.remove_task(task)
