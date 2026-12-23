@@ -1612,9 +1612,8 @@ def import_interviews(config_file: Path, study_id: str, progress: Progress) -> N
 
 def mark_unique_interviews_as_primary(config_file: Path, study_id: str) -> None:
     """
-    Each interview should have a unique name. If there are unique interviews,
-    mark them as primary. Duplicate interviews will need to be manually
-    resolved.
+    Marks an interview's only usable part as primary, if it has no primary yet. Parts marked
+    duplicate, or with every file ignored, are not usable; several usable parts are left to staff.
 
     Args:
         config_file (Path): The path to the configuration file.
@@ -1623,24 +1622,31 @@ def mark_unique_interviews_as_primary(config_file: Path, study_id: str) -> None:
     Returns:
         None
     """
+    # An existing primary may already be at TranscribeMe, so a second is never added beside it
     query = f"""
-    WITH duplicate_groups AS (
-        SELECT ip.interview_name, ip.interview_day
+    WITH parts AS (
+        SELECT
+            ip.interview_path, ip.interview_name, ip.interview_day, ip.is_primary,
+            ip.is_duplicate IS NOT TRUE
+                AND (COUNT(ifl.interview_file) = 0 OR BOOL_OR(ifl.ignored IS NOT TRUE)) AS usable
         FROM public.interview_parts ip
         JOIN public.interviews i ON ip.interview_name = i.interview_name
+        LEFT JOIN public.interview_files ifl ON ifl.interview_path = ip.interview_path
         WHERE i.study_id = '{study_id}'
-        GROUP BY ip.interview_name, ip.interview_day
-        HAVING COUNT(*) > 1
+        GROUP BY ip.interview_path
+    ),
+    resolvable AS (
+        SELECT interview_name, interview_day
+        FROM parts
+        GROUP BY interview_name, interview_day
+        HAVING COUNT(*) FILTER (WHERE usable) = 1
+            AND COUNT(*) FILTER (WHERE is_primary) = 0
     )
     UPDATE public.interview_parts ip
     SET is_primary = true
-    FROM public.interviews i
-    WHERE ip.interview_name = i.interview_name
-    AND i.study_id = '{study_id}'
-    AND (ip.interview_name, ip.interview_day) NOT IN (
-        SELECT dg.interview_name, dg.interview_day
-        FROM duplicate_groups dg
-    );
+    FROM parts
+    JOIN resolvable USING (interview_name, interview_day)
+    WHERE ip.interview_path = parts.interview_path AND parts.usable;
     """
 
     db.execute_queries(config_file=config_file, queries=[query])
