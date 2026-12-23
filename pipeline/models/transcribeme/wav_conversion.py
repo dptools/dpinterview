@@ -84,6 +84,27 @@ class WavConversion:
         """
         return [sql_query]
 
+    def clear_replaced_queries(self) -> List[str]:
+        """
+        Return the SQL queries that remove another recording's conversion and QC from this WAV path.
+        """
+        source_path = db.santize_string(str(self.wc_source_path))
+        destination_path = db.santize_string(str(self.wc_destination_path))
+
+        qc_query = f"""
+            DELETE FROM transcribeme.audio_qc
+            USING transcribeme.wav_conversion
+            WHERE aqc_source_path = wc_destination_path AND
+                wc_destination_path = '{destination_path}' AND
+                wc_source_path <> '{source_path}';
+        """
+        conversion_query = f"""
+            DELETE FROM transcribeme.wav_conversion
+            WHERE wc_destination_path = '{destination_path}' AND
+                wc_source_path <> '{source_path}';
+        """
+        return [qc_query, conversion_query]
+
     def to_sql(self) -> str:
         """
         Convert the WavConversion object to an SQL insert statement.
